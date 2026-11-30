@@ -20,12 +20,12 @@ function start(t) {
   const spawnFn = (bin, args) => {
     const p = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), killed: false, args });
     p.kill = () => { p.killed = true; setImmediate(() => p.emit('exit', null)); };
-    p.connect = () => p.stderr.emit('data', 'INF Registered tunnel connection connIndex=0 location=tst01\n');
+    p.connect = () => p.stderr.emit('data', 'INF Starting metrics server on 127.0.0.1:50123/metrics\nINF Registered tunnel connection connIndex=0 location=tst01\n');
     procs.push(p);
     return p;
   };
   const fetchFn = async url => {
-    if (url.endsWith('/ready')) return { ok: true };
+    if (url.endsWith('/ready')) { net.readyUrls = (net.readyUrls || []).concat(url); return { ok: true }; }
     if (!net.publicId) throw new TypeError('fetch failed');
     return { json: async () => ({ id: net.publicId }) };
   };
@@ -101,4 +101,15 @@ test('HANDOFF_TUNNEL_PROTOCOL=quic is kept as chosen', async t => {
   await w.run(95e3);
   assert.deepEqual(w.procs.map(p => p.args.at(-2)), ['quic', 'quic']);
   assert.doesNotMatch(w.logs.join('\n'), /HTTP\/2/);
+});
+
+test('the status port is one cloudflared picks, not a fixed one another cloudflared may hold', async t => {
+  const w = start(t);
+  await w.run(5e3);
+  const args = w.procs[0].args;
+  assert.equal(args[args.indexOf('--metrics') + 1], '127.0.0.1:0');
+  w.procs[0].connect();
+  await w.run(10e3);
+  assert.ok(w.net.readyUrls?.length > 0);
+  assert.ok(w.net.readyUrls.every(u => u === 'http://127.0.0.1:50123/ready'));
 });

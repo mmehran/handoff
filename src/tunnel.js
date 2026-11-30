@@ -38,7 +38,9 @@ function which(bin) {
 // bin, spawnFn and fetchFn are there for tests.
 export function startNamedTunnel({ token, hostname, port, healthId, log, protocol = 'auto', bin = which('cloudflared'), spawnFn = spawn, fetchFn = fetch }) {
   if (!bin) { log('[tunnel] cloudflared not found. Install it: winget install --id Cloudflare.cloudflared'); return null; }
-  const metrics = '127.0.0.1:20241';
+  // cloudflared's status server (/ready) goes on a free port it picks and reports in its log. A fixed port
+  // (its default is 20241) clashes with any other cloudflared on this computer, such as one installed as a service.
+  let metrics = null;
   const urlFile = path.join(DATA_DIR, 'public-url.txt');
   try { fs.writeFileSync(urlFile, `https://${hostname}\n`); } catch { /* ignore */ }
   log(`\n  Public URL (cloudflare tunnel): https://${hostname}\n`);
@@ -59,14 +61,16 @@ export function startNamedTunnel({ token, hostname, port, healthId, log, protoco
   const launch = (why) => {
     const proto = onHttp2() ? 'http2' : protocol === 'quic' ? 'quic' : 'auto';
     log(`[tunnel] starting cloudflared (${why}${proto === 'http2' ? ', HTTP/2' : ''}); allowing ${grace / 1000}s to connect`);
-    startedAt = Date.now(); connected = false; downSince = 0;
-    proc = spawnFn(bin, ['tunnel', '--no-autoupdate', '--metrics', metrics, '--protocol', proto, 'run'], {
+    startedAt = Date.now(); connected = false; downSince = 0; metrics = null;
+    proc = spawnFn(bin, ['tunnel', '--no-autoupdate', '--metrics', '127.0.0.1:0', '--protocol', proto, 'run'], {
       windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TUNNEL_TOKEN: token }
     });
     const p = proc;
     const scan = d => {
       if (p !== proc) return;
       for (const line of String(d).split('\n')) {
+        const m = /Starting metrics server on (127\.0\.0\.1:\d+)/.exec(line);
+        if (m) metrics = m[1];
         if (/Registered tunnel connection/.test(line) && !connected) {
           connected = true; grace = GRACE;
           const loc = /location=(\S+)/.exec(line)?.[1] || '?';
@@ -123,6 +127,7 @@ export function startNamedTunnel({ token, hostname, port, healthId, log, protoco
       return;
     }
     if (late) return publicCheck(1); // keep it if https://<hostname> still reaches us, else restart at once
+    if (!metrics) return; // its port isn't known: the public check every minute still watches it
     let ok = false;
     try { ok = (await fetchFn(`http://${metrics}/ready`, { signal: AbortSignal.timeout(3000) })).ok; } catch { /* down */ }
     if (ok) { if (downSince) log('[tunnel] connection back'); downSince = 0; return; }
