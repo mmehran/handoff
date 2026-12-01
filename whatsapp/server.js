@@ -16,7 +16,22 @@ import * as Baileys from '@whiskeysockets/baileys';
 
 // CommonJS package: pick the socket factory whichever way the interop exposes it
 const makeWASocket = Baileys.makeWASocket || Baileys.default?.makeWASocket || Baileys.default?.default || Baileys.default;
-const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers } = { ...Baileys.default, ...Baileys };
+const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, Browsers } = { ...Baileys.default, ...Baileys };
+
+// Which WhatsApp Web version to say we are. WhatsApp refuses versions it considers too old (the
+// connection closes with 405), and the list in Baileys' own repository can lag behind for weeks.
+// So ask WhatsApp Web first, then Baileys' list, then use the version built into Baileys.
+async function waVersion() {
+  for (const [from, get] of [['WhatsApp Web', fetchLatestWaWebVersion], ['Baileys', fetchLatestBaileysVersion]]) {
+    if (typeof get !== 'function') continue;
+    try {
+      const { version } = await get({});
+      if (Array.isArray(version) && version.length === 3) return { version, from };
+    } catch { /* try the next */ }
+  }
+  return { version: undefined, from: 'built in' };
+}
+let lastVersion = '';
 
 const PORT = 3000;
 const AUTH_DIR = '/data/auth';
@@ -38,8 +53,9 @@ const inbox = [];   // replies waiting to be picked up by Handoff
 
 async function connect() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  let version;
-  try { ({ version } = await fetchLatestBaileysVersion()); } catch { /* use built-in default */ }
+  const { version, from } = await waVersion();
+  const v = version ? version.join('.') : 'built-in';
+  if (v !== lastVersion) { console.log(`[wa] using WhatsApp Web version ${v} (from ${from})`); lastVersion = v; }
   sock = makeWASocket({ auth: state, logger, version, browser: Browsers.appropriate('Handoff'), markOnlineOnConnect: false, syncFullHistory: false });
   sock.ev.on('creds.update', saveCreds);
   // Incoming replies from the allowed number(s). Kept in memory only; Handoff drains
