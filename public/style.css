@@ -596,3 +596,27 @@ button.card.keep.on { border-color: var(--accent); background: var(--accent-soft
 .composer .then { font-size: 17px; }
 .ctx-sheet label.row { flex-wrap: nowrap; align-items: flex-start; }
 .ctx-sheet label.row input { flex: none; margin-top: 2px; }
+
+/* subagents: "5 subagents working ›" under the step, the list, and one run */
+.agents-link { display: block; margin-top: 3px; padding: 0; border: 0; background: none; color: var(--text); font-size: 12.5px; font-weight: 600; cursor: pointer; text-align: left; }
+.agents-link:hover { color: var(--accent); }
+.working.tappable { cursor: pointer; }
+.working.tappable .wtext { text-decoration: underline dotted var(--faint); text-underline-offset: 3px; }
+.agent-list { display: flex; flex-direction: column; gap: 8px; }
+.agent-row { display: flex; align-items: flex-start; gap: 11px; width: 100%; text-align: left; padding: 11px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); color: var(--text); }
+.agent-row:hover { border-color: var(--border-strong); }
+.agent-row.on { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+.agent-mark { flex: none; width: 18px; height: 18px; margin-top: 1px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 800; }
+.agent-mark.run { border: 2px solid var(--border-strong); border-top-color: var(--accent); animation: spin .9s linear infinite; }
+.agent-mark.done { background: var(--muted); color: var(--surface); }
+.agent-mark.fail { background: var(--danger, #d9534f); color: #fff; }
+.agent-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.agent-title { font-weight: 620; }
+.agent-sub { font-size: 12px; color: var(--muted); }
+.agent-doing { font-size: 12.5px; color: var(--muted); font-family: var(--mono, ui-monospace, monospace); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-row.on .agent-doing { color: var(--text); }
+.agent-go { flex: none; color: var(--faint); font-size: 18px; line-height: 1; align-self: center; }
+.agent-now { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: var(--radius); background: var(--surface-2); font-size: 12.5px; min-width: 0; }
+.agent-now > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .agent-mark.run { animation: none; } }
+.ctx-sheet > .btn.sm:first-of-type { align-self: flex-start; }

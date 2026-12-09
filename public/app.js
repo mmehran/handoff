@@ -2044,18 +2044,82 @@ function overviewPanel(id, { getActivity, inProject }) {
 }
 
 // ---------- sub-agent runs: what a sub-agent did, opened from its row in the chat or the overview ----------
-async function showSubagent(sessionId, toolUseId, known = {}, rel = s => s) {
-  const body = h('div', { class: 'ctx-msgs' }, h('div', { class: 'muted small' }, 'Loading…'));
-  const meta = h('div', { class: 'small muted' }, [known.type, known.status].filter(Boolean).join(' · '));
-  openSheet(known.description ? `🤖 ${known.description}` : '🤖 Sub-agent run', meta, body);
-  try {
-    const list = await api('GET', `/api/sessions/${sessionId}/agents`);
-    const run = list.find(a => a.toolUseId && a.toolUseId === toolUseId) || (known.agentId && list.find(a => a.agentId === known.agentId));
-    if (!run) return body.replaceChildren(h('div', { class: 'empty' }, 'This run\'s own messages aren\'t saved (older Claude Code versions keep only its result, shown in the chat).'));
-    meta.textContent = [run.type || known.type, known.status, `updated ${ago(run.mtime)}`].filter(Boolean).join(' · ');
-    const t = await api('GET', `/api/sessions/${sessionId}/agents/${run.agentId}`);
-    body.replaceChildren(...[t.truncated ? h('div', { class: 'notice' }, 'A long run: only its latest part is shown.') : null, ...plainEvents(t.events, rel)].filter(Boolean));
-  } catch (x) { body.replaceChildren(h('div', { class: 'empty' }, x.message)); }
+// One sub-agent run: what it was asked, every step it took, and (while it works) what it is doing
+// now. Refreshes every 3 seconds while it is still working. onBack: shows "‹ All subagents".
+async function showSubagent(sessionId, toolUseId, known = {}, rel = s => s, { onBack } = {}) {
+  const body = h('div', { class: 'ctx-msgs agent-msgs' }, h('div', { class: 'muted small' }, 'Loading…'));
+  const meta = h('div', { class: 'small muted' }, [known.type, AGENT_STATUS[known.status] || known.status].filter(Boolean).join(' · '));
+  const nowLine = h('div', { class: 'agent-now', hidden: true });
+  const back = onBack ? h('button', { class: 'btn sm', onclick: () => { close(); onBack(); } }, '‹ All subagents') : null;
+  const close = openSheet(known.description ? `🤖 ${known.description}` : '🤖 Subagent run', ...[back, meta, nowLine, body].filter(Boolean));
+  const overlay = body.closest('.overlay');
+  let size = -1, timer = null;
+  const load = async () => {
+    if (!overlay.isConnected) return;
+    try {
+      const [list, act] = await Promise.all([api('GET', `/api/sessions/${sessionId}/agents`), api('GET', `/api/sessions/${sessionId}/activity`).catch(() => null)]);
+      const run = list.find(a => a.toolUseId && a.toolUseId === toolUseId) || (known.agentId && list.find(a => a.agentId === known.agentId));
+      const ag = act?.agents?.find(a => a.toolUseId === toolUseId) || known;
+      const working = ag.status === 'running' || ag.status === 'background';
+      if (!run) {
+        body.replaceChildren(h('div', { class: 'empty' }, working ? 'Starting… its messages show here as soon as it writes them.' : 'This run\'s own messages aren\'t saved (older Claude Code versions keep only its result, shown in the chat).'));
+      } else {
+        meta.textContent = [run.type || ag.type, AGENT_STATUS[ag.status] || ag.status, ag.ts ? (working ? `running ${elapsedText(Date.now() - ag.ts)}` : `started ${ago(ag.ts)}`) : null, `updated ${ago(run.mtime)}`].filter(Boolean).join(' · ');
+        nowLine.hidden = !working || !run.now;
+        if (run.now) nowLine.replaceChildren(h('span', { class: 'spinner' }), h('span', {}, h('b', {}, run.now.kind === 'tool' ? run.now.name : 'Writing'), ' ', rel(run.now.text || '')));
+        if (run.size !== size) { // only redraw when the run moved; keep your place unless you're at the end
+          size = run.size;
+          const scroller = body.closest('.ctx-sheet');
+          const atEnd = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+          const t = await api('GET', `/api/sessions/${sessionId}/agents/${run.agentId}`);
+          body.replaceChildren(...[t.truncated ? h('div', { class: 'notice' }, 'A long run: only its latest part is shown.') : null, ...plainEvents(t.events, rel)].filter(Boolean));
+          if (atEnd && scroller && working) scroller.scrollTop = scroller.scrollHeight;
+        }
+      }
+      if (working) timer = setTimeout(load, 3000);
+    } catch (x) { body.replaceChildren(h('div', { class: 'empty' }, x.message)); }
+  };
+  new MutationObserver((_, obs) => { if (!overlay.isConnected) { obs.disconnect(); clearTimeout(timer); } }).observe(document.body, { childList: true });
+  load();
+}
+
+const AGENT_STATUS = { running: 'working', background: 'working in the background', done: 'finished', failed: 'failed' };
+const elapsedText = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`; };
+
+// Every subagent of a chat: the ones working first, each with how long it has run and what it is
+// doing now; tap one for its whole run. Refreshes every 3 seconds while any is working.
+function showAgents(sessionId, rel = s => s) {
+  const list = h('div', { class: 'list agent-list' }, h('div', { class: 'muted small' }, 'Loading…'));
+  const summary = h('div', { class: 'small muted' });
+  const close = openSheet('Subagents', summary, list);
+  const overlay = list.closest('.overlay');
+  let timer = null;
+  const load = async () => {
+    if (!overlay.isConnected) return;
+    try {
+      const [act, runs] = await Promise.all([api('GET', `/api/sessions/${sessionId}/activity`), api('GET', `/api/sessions/${sessionId}/agents`).catch(() => [])]);
+      const agents = act.agents || [];
+      const isWorking = a => a.status === 'running' || a.status === 'background';
+      const working = agents.filter(isWorking), rest = agents.filter(a => !isWorking(a));
+      summary.textContent = agents.length ? `${working.length} working${rest.length ? ` · ${rest.length} finished` : ''}` : '';
+      if (!agents.length) { list.replaceChildren(h('div', { class: 'empty' }, 'No subagents in this chat.')); return; }
+      list.replaceChildren(...[...working, ...rest].map(a => {
+        const run = runs.find(r => r.toolUseId === a.toolUseId) || (a.agentId && runs.find(r => r.agentId === a.agentId));
+        const on = isWorking(a);
+        const now = on && run?.now ? `${run.now.kind === 'tool' ? run.now.name : 'Writing'}: ${run.now.text}` : on ? 'Starting…' : (a.result || '').split('\n')[0];
+        return h('button', { class: 'agent-row' + (on ? ' on' : ''), onclick: () => { close(); showSubagent(sessionId, a.toolUseId, a, rel, { onBack: () => showAgents(sessionId, rel) }); } },
+          h('span', { class: 'agent-mark ' + (on ? 'run' : a.status === 'failed' ? 'fail' : 'done'), 'aria-hidden': 'true' }, on ? '' : a.status === 'failed' ? '!' : '✓'),
+          h('span', { class: 'agent-main' },
+            h('span', { class: 'agent-title' }, a.description || 'Subagent'),
+            h('span', { class: 'agent-sub' }, [a.type, AGENT_STATUS[a.status] || a.status, a.ts ? (on ? elapsedText(Date.now() - a.ts) : ago(a.ts)) : null, run && !run.partial && run.steps ? `${run.steps} step${run.steps > 1 ? 's' : ''}` : null].filter(Boolean).join(' · ')),
+            now ? h('span', { class: 'agent-doing' }, rel(now).slice(0, 200)) : null),
+          h('span', { class: 'agent-go', 'aria-hidden': 'true' }, '›'));
+      }));
+      if (working.length) timer = setTimeout(load, 3000);
+    } catch (x) { list.replaceChildren(h('div', { class: 'empty' }, x.message)); }
+  };
+  new MutationObserver((_, obs) => { if (!overlay.isConnected) { obs.disconnect(); clearTimeout(timer); } }).observe(document.body, { childList: true });
+  load();
 }
 // a read-only list of messages and tool calls (for sub-agent runs)
 function plainEvents(events, rel = s => s) {
@@ -2312,7 +2376,14 @@ async function sessionView(id, params = new URLSearchParams()) {
     todoBox.replaceChildren(
       h('summary', {}, h('span', { class: 'todo-count' }, done === list.length ? `✓ All ${list.length} done` : `${done} of ${list.length} done`),
         h('span', { class: 'todo-now' }, now ? (now.activeForm || now.subject) : done === list.length ? '' : 'To-do list'), bar),
-      h('ol', { class: 'todo-list' }, ...list.map(x => h('li', { class: x.status }, h('span', { class: 'todo-mark', 'aria-hidden': 'true' }, mark[x.status] || '○'), h('span', {}, x.subject)))));
+      h('ol', { class: 'todo-list' }, ...list.map(x => h('li', { class: x.status }, h('span', { class: 'todo-mark', 'aria-hidden': 'true' }, mark[x.status] || '○'),
+        h('span', {}, x.subject, x === now ? agentsLink() : null)))));
+  };
+  // "5 subagents working ›" under the step in progress (as Claude Desktop shows it): opens the list
+  const workingAgents = () => (activity.agents || []).filter(a => a.status === 'running' || a.status === 'background').length;
+  const agentsLink = () => {
+    const n = workingAgents();
+    return n ? h('button', { class: 'agents-link', type: 'button', onclick: ev => { ev.preventDefault(); showAgents(id, inProject); } }, `${n} subagent${n > 1 ? 's' : ''} working ›`) : null;
   };
   // to-do list, plan and the rest of the overview come from the whole transcript on the server
   let actTimer = null;
@@ -2339,8 +2410,12 @@ async function sessionView(id, params = new URLSearchParams()) {
     if (workState === 'waiting') { txt.textContent = info.question ? 'Waiting for your answer…' : 'Waiting for your approval…'; time.textContent = ''; return; }
     const r = (activity.running || [])[0];
     const bg = (activity.agents || []).filter(a => a.status === 'background').length;
-    // only trust "running now" if it started after the last thing we know Claude finished
-    if (r && r.ts && Date.now() - r.ts < 6 * 3600e3) {
+    const fg = (activity.agents || []).filter(a => a.status === 'running');
+    working.classList.toggle('tappable', workingAgents() > 0); // tap: the subagents list
+    if (fg.length > 1) { // several at once: "Running 5 subagents · 7m 11s" (since the first started)
+      txt.textContent = `Running ${fg.length} subagents`;
+      time.textContent = elapsed(Date.now() - Math.min(...fg.map(a => a.ts || Date.now()))) + (bg ? ` · ${bg} in the background` : '');
+    } else if (r && r.ts && Date.now() - r.ts < 6 * 3600e3) { // a tool left open long ago is not "now"
       txt.textContent = `${RUN_LABEL[r.kind] || 'Working'}${r.text ? ': ' + r.text : ''}`;
       time.textContent = elapsed(Date.now() - r.ts) + (bg ? ` · ${bg} in the background` : '');
     } else {
@@ -2348,6 +2423,7 @@ async function sessionView(id, params = new URLSearchParams()) {
       time.textContent = bg ? `${bg} subagent${bg > 1 ? 's' : ''} in the background` : '';
     }
   };
+  working.addEventListener('click', () => { if (workingAgents()) showAgents(id, inProject); });
   const workTimer = setInterval(() => { if (!working.hidden) workText(); }, 1000);
   state.cleanup.push(() => clearInterval(workTimer));
   const older = h('button', { class: 'btn', hidden: true }, 'Load older messages');

@@ -416,9 +416,37 @@ export class Store {
       let st, meta = {};
       try { st = await fsp.stat(path.join(dir, n)); } catch { continue; }
       try { meta = JSON.parse(await fsp.readFile(path.join(dir, `agent-${m[1]}.meta.json`), 'utf8')) || {}; } catch { /* older versions write no meta */ }
-      out.push({ agentId: m[1], type: String(meta.agentType || ''), description: String(meta.description || '').slice(0, 300), toolUseId: String(meta.toolUseId || ''), size: st.size, mtime: st.mtimeMs });
+      out.push({ agentId: m[1], type: String(meta.agentType || ''), description: String(meta.description || '').slice(0, 300), toolUseId: String(meta.toolUseId || ''), size: st.size, mtime: st.mtimeMs,
+        ...await this.agentNow(path.join(dir, n), st) });
     }
     return out.sort((a, b) => b.mtime - a.mtime);
+  }
+
+  // What a sub-agent run is doing: its latest tool call or words, read from the end of its file.
+  // Cached by (file, size), so a list polled every few seconds re-reads only runs that moved.
+  async agentNow(file, st) {
+    this.agentNowCache ||= new Map();
+    const c = this.agentNowCache.get(file);
+    if (c && c.size === st.size) return c.value;
+    const value = { now: null, steps: 0 };
+    try {
+      const start = Math.max(0, st.size - 128 * 1024);
+      let text = (await readSlice(file, start, st.size - start)).toString('utf8');
+      if (start > 0) text = text.slice(text.indexOf('\n') + 1);
+      for (const line of text.split('\n')) {
+        if (!line.trim()) continue;
+        let o; try { o = JSON.parse(line); } catch { continue; }
+        const content = o.type === 'assistant' && Array.isArray(o.message?.content) ? o.message.content : [];
+        for (const b of content) {
+          if (b.type === 'tool_use') { value.steps++; value.now = { kind: 'tool', name: String(b.name || ''), text: toolSummary(b.name, b.input || {}), ts: Date.parse(o.timestamp) || 0 }; }
+          else if (b.type === 'text' && b.text?.trim()) value.now = { kind: 'text', name: '', text: b.text.trim().split('\n')[0].slice(0, 200), ts: Date.parse(o.timestamp) || 0 };
+        }
+      }
+      value.partial = start > 0; // steps counted only in the part read
+    } catch { /* unreadable: nothing to say */ }
+    this.agentNowCache.set(file, { size: st.size, value });
+    if (this.agentNowCache.size > 500) this.agentNowCache.delete(this.agentNowCache.keys().next().value);
+    return value;
   }
 
   // One sub-agent run's messages (its latest part when it is very long).
