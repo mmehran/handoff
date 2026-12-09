@@ -231,6 +231,12 @@ export class Store {
   // The question a session is blocked on, if any: the last AskUserQuestion tool_use in the
   // transcript tail that has no tool_result yet. Cached per (file size) so polling stays cheap.
   async pendingQuestion(id) {
+    // a question one of Handoff's own runs is waiting on (set by core; answered through the run)
+    const own = this.runAsk?.(id);
+    if (own) {
+      const questions = parseQuestions(own.input);
+      if (questions.length) return { toolUseId: own.toolUseId, questions, ts: new Date(own.at).toISOString(), viaRun: true };
+    }
     const file = await this.sessionFile(id);
     if (!file) return null;
     let size;

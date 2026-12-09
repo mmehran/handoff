@@ -6,6 +6,7 @@
 //      "busy" -> "idle"      finished its work
 // +923001234567 -> +92•••••4567: logs show which number without giving it away
 import fs from 'node:fs';
+import { parseQuestions } from './store.js';
 
 export const maskNumber = n => { const d = String(n || '').replace(/\D/g, ''); return d.length > 6 ? `+${d.slice(0, 2)}${'•'.repeat(d.length - 6)}${d.slice(-4)}` : '+' + '•'.repeat(d.length); };
 
@@ -137,6 +138,18 @@ export class Notifier {
       });
     });
     this.runner.on('permission_resolved', p => { if (this.openPerm?.id === p.id) this.openPerm = null; });
+    // a question in one of our own runs (sessions open on the computer are found by compare())
+    this.runner.on('question', q => {
+      const questions = parseQuestions(q.input);
+      if (!questions.length || this.askedQ.get(q.sessionId) === q.toolUseId) return;
+      this.askedQ.set(q.sessionId, q.toolUseId);
+      this.openAsk = { sessionId: q.sessionId, toolUseId: q.toolUseId, at: Date.now() };
+      this.event('question', q.sessionId, { detail: renderQuestions(questions), cwd: q.cwd, force: true });
+    });
+    this.runner.on('question_resolved', q => {
+      if (this.openAsk?.sessionId === q.sessionId) this.openAsk = null;
+      if (!q.answered) this.askedQ.delete(q.sessionId);
+    });
     this.runner.on('run', r => {
       // work an API key started: the program that asked gets the answer, so no "finished" alert
       // unless that key asks for one (approvals always alert, above)
@@ -365,18 +378,45 @@ export class Notifier {
   }
 }
 
-// Turn picked option numbers and/or free text into the prompt that answers an AskUserQuestion.
-export function buildAnswer(q, { picks = [], text = '' }) {
-  const chosen = [];
-  for (const qq of q.questions) {
-    const hit = qq.options.filter(o => picks.includes(o.n));
-    if (hit.length) chosen.push(`${qq.header || qq.question}: ${hit.map(o => o.label).join(', ')}`);
+// The answer fields a request may send, checked: picks (option numbers), text, perQuestion.
+export function answerBody(b = {}) {
+  const nums = a => (Array.isArray(a) ? a : []).map(Number).filter(n => Number.isInteger(n) && n > 0 && n <= 80).slice(0, 80);
+  const out = { picks: nums(b.picks), text: String(b.text ?? '').slice(0, 4000) };
+  if (Array.isArray(b.perQuestion)) out.perQuestion = b.perQuestion.slice(0, 10).map(x => ({ picks: nums(x?.picks), text: String(x?.text ?? '').slice(0, 4000) }));
+  return out;
+}
+
+// Turn an answer to an AskUserQuestion into:
+//  - answers: { [question text]: "Label" | "Label A, Label B" | typed text }, what Claude Code takes as
+//    the tool's result (the way Claude Desktop answers it)
+//  - prompt: the same as a message, for a session whose question can't be answered directly
+// Two forms: `perQuestion` ([{ picks, text }] in question order, from the web app's popup), or
+// `picks` (option numbers across all questions) plus one `text` (WhatsApp, the API, older pages).
+export function buildAnswer(q, { picks = [], text = '', perQuestion = null }) {
+  const nums = (Array.isArray(picks) ? picks : []).map(Number);
+  const shared = String(text || '').trim().slice(0, 4000);
+  const answers = {}, chosen = [];
+  q.questions.forEach((qq, i) => {
+    const each = Array.isArray(perQuestion) ? perQuestion[i] || {} : null;
+    const mine = each ? (Array.isArray(each.picks) ? each.picks.map(Number) : []) : nums;
+    let hit = qq.options.filter(o => mine.includes(o.n));
+    if (!qq.multiSelect) hit = hit.slice(0, 1);
+    const typed = each ? String(each.text || '').trim().slice(0, 4000) : (hit.length ? '' : shared);
+    const value = [...hit.map(o => o.label), typed].filter(Boolean).join(', ');
+    if (!value) return;
+    answers[qq.question] = value;
+    chosen.push(`${qq.header || qq.question}: ${value}`);
+  });
+  // the old form: text typed next to picked options still reaches Claude, as a note
+  const note = !perQuestion && shared && !Object.values(answers).includes(shared) ? shared : '';
+  if (!chosen.length && !note) throw Object.assign(new Error('pick an option or type an answer'), { status: 400 });
+  if (note) {
+    const first = q.questions[0].question;
+    answers[first] = answers[first] ? `${answers[first]} (note: ${note})` : note;
   }
-  const free = String(text || '').trim().slice(0, 4000);
-  if (!chosen.length && !free) throw Object.assign(new Error('pick an option or type an answer'), { status: 400 });
-  const body = [chosen.length ? `My answers — ${chosen.join(' · ')}` : '', free].filter(Boolean).join('\n');
+  const body = [chosen.length ? `My answers — ${chosen.join(' · ')}` : '', note].filter(Boolean).join('\n');
   const prompt = `${body}\n\n(Answer to your question, sent from Handoff. Treat it as the user's own choice and continue.)`;
-  return { chosen, free, prompt };
+  return { chosen, free: note, prompt, answers };
 }
 
 // Numbered options, so a WhatsApp reply of "1 5" answers both questions.

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Claude's questions open as a popup**, as in Claude Desktop: one question per step (tabs when there are several), options with their descriptions, several choices where Claude allows it, "Something else" to type an answer, and Back / Next / Submit. Keys 1–9 pick an option. It opens by itself while Claude waits; closing it keeps the question open, and the card in the chat opens it again.
+- **Handoff's own sessions can ask questions** (they couldn't before), answered as the question's real result, the way Claude Desktop answers it. API sessions still can't, as a program can't answer one it doesn't expect.
+
+### Changed
+- **Answering a question in a session open in Claude Desktop or a terminal no longer waits for someone to close the picker on the laptop:** the answer is sent with "now" priority, which ends the waiting turn, closes the picker, and becomes Claude's next message.
+- The answer API (`POST /sessions/{id}/answer`) also takes `perQuestion: [{ picks, text }]`, one answer per question.
+
 ## 1.6.0 (2026-11-27)
 
 ### Added

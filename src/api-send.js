@@ -15,6 +15,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { ENV_FILE, DATA_DIR } from './config.js';
 import { EFFORTS, PERMISSION_MODES, httpErr } from './runner.js';
+import { answerBody } from './notify.js';
 import { parseImages, imageContent, saveForLiveSession } from './attachments.js';
 import { TOOL_PRESETS, LENGTHS } from './apikeys.js';
 import { TurnManager, ACTIVE, stripMarkdown } from './turns.js';
@@ -393,8 +394,7 @@ export function addSending(api, core) {
   route('POST', '/sessions/([0-9a-f-]{36})/answer', 'approve', async (req, res, ctx, m) => {
     await sessionFor(ctx.key, m[1]);
     const b = await readBody(req);
-    const picks = Array.isArray(b.picks) ? b.picks.map(Number).filter(n => Number.isInteger(n) && n > 0 && n <= 80) : [];
-    try { json(res, 200, await core.answerQuestion(m[1], { picks, text: String(b.text || '') }, ctx.ip)); }
+    try { json(res, 200, await core.answerQuestion(m[1], answerBody(b), ctx.ip)); }
     catch (e) { throw e.status === 409 ? apiErr(409, 'no_question', e.message) : e; }
   });
 

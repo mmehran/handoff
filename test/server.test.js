@@ -223,7 +223,7 @@ test('sign in again (the logout test above cleared the cookie)', async () => {
   cookie = r.headers.get('set-cookie').split(';')[0];
 });
 
-test('a pending question is reported, rendered and answerable; answering it is queued to the laptop', async () => {
+test('a pending question is reported, rendered and answerable; the answer ends the laptop\'s wait ("now")', async () => {
   fs.writeFileSync(askFile, [
     { type: 'user', uuid: 'au', timestamp: new Date().toISOString(), cwd: work, message: { role: 'user', content: 'plan the phone setup' } },
     { type: 'assistant', uuid: 'aq', timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_q', name: 'AskUserQuestion', input: { questions: [
@@ -256,13 +256,22 @@ test('a pending question is reported, rendered and answerable; answering it is q
   const a = await req('POST', `/api/sessions/${askId}/answer`, { picks: [1, 4] });
   assert.equal(a.status, 200, JSON.stringify(a.json));
   assert.deepEqual(a.json.answered, ['Call voice: Root the gateway', 'OTP apps: Classify first']);
-  assert.equal(a.json.queuedBehindPicker, true);
+  assert.equal(a.json.delivered, 'live');
+  assert.equal(a.json.queuedBehindPicker, false);
   await new Promise(r => setTimeout(r, 300));
-  const sent = inboxLines.find(l => l.type === 'user')?.message.content;
-  assert.match(sent, /Root the gateway/);
-  assert.match(sent, /Classify first/);
+  const line = inboxLines.find(l => l.type === 'user');
+  assert.equal(line.priority, 'now', 'ends the turn waiting on the picker, so Claude takes the answer next');
+  assert.match(line.message.content, /Root the gateway/);
+  assert.match(line.message.content, /Classify first/);
+
+  // the popup's form: one answer per question, an option and/or typed text
+  inboxLines.length = 0;
+  const b = await req('POST', `/api/sessions/${askId}/answer`, { perQuestion: [{ picks: [2] }, { picks: [], text: 'Ask me later' }] });
+  assert.equal(b.status, 200, JSON.stringify(b.json));
+  assert.deepEqual(b.json.answered, ['Call voice: Helper device', 'OTP apps: Ask me later']);
 
   assert.equal((await req('POST', `/api/sessions/${askId}/answer`, { picks: [] })).status, 400);
+  assert.equal((await req('POST', `/api/sessions/${askId}/answer`, { perQuestion: [{ picks: [] }, { text: ' ' }] })).status, 400);
 });
 
 test('answering a question that is already answered is rejected', async () => {
@@ -530,4 +539,27 @@ test('a chained step queued from the web app is sent to the chat when it is idle
   assert.deepEqual((await req('GET', `/api/sessions/${desktopId}/queue`)).json.steps, []);
   assert.equal((await req('POST', `/api/sessions/${desktopId}/queue`, { text: ' ' })).status, 400);
   assert.equal((await req('POST', '/api/sessions/00000000-0000-4000-8000-000000000000/queue', { text: 'x' })).status, 404);
+});
+
+test('a question in a Handoff session: shown, alerted, and answered as the tool\'s result (as Claude Desktop does)', async () => {
+  const asked = sseWait('/api/events', ev => ev === 'question');
+  const r = await req('POST', '/api/sessions/new', { cwd: work, text: 'ask:paint' });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const sid = r.json.sessionId;
+  const ev = await asked;
+  assert.equal(ev.sessionId, sid);
+  // not shown as a tool approval
+  assert.ok(![...runner.permissions.values()].some(p => p.public.tool === 'AskUserQuestion'), 'not shown as a tool approval');
+  const info = await req('GET', `/api/sessions/${sid}`);
+  assert.deepEqual(info.json.question.questions.map(q => q.header), ['Colour', 'Extras']);
+  assert.equal(info.json.question.questions[1].multiSelect, true);
+  const n = info.json.question.questions.flatMap(q => q.options.map(o => o.n)); // 1..4 across both
+  const done = sseWait(`/api/sessions/${sid}/stream?from=0`, (e, d) => e === 'msg' && d.kind === 'assistant' && /picked:/.test(d.text));
+  const a = await req('POST', `/api/sessions/${sid}/answer`, { perQuestion: [{ picks: [n[1]] }, { picks: [n[2], n[3]], text: 'and a border' }] });
+  assert.equal(a.status, 200, JSON.stringify(a.json));
+  assert.equal(a.json.delivered, 'answered');
+  const msg = await done;
+  assert.deepEqual(JSON.parse(msg.text.replace(/^picked: /, '')), { 'Which colour?': 'Blue', 'Which extras?': 'Stripes, Dots, and a border' });
+  assert.equal((await req('GET', `/api/sessions/${sid}`)).json.question, null, 'nothing left to answer');
+  assert.equal((await req('POST', `/api/sessions/${sid}/answer`, { picks: [1] })).status, 409);
 });

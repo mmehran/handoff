@@ -24,6 +24,7 @@ import { Laptop } from './laptop.js';
 export function createCore(cfg, { claudePath, log = console.log } = {}) {
   const store = new Store(cfg);
   const runner = new Runner(cfg, claudePath);
+  store.runAsk = id => runner.askOf(id); // questions our own runs are waiting on
   // 'whatsapp': the WhatsApp sender started or stopped being able to send
   const events = new EventEmitter();
   // something reachable from outside (the web app) can start Claude; WhatsApp on its own only
@@ -60,23 +61,30 @@ export function createCore(cfg, { claudePath, log = console.log } = {}) {
   // Answer a pending AskUserQuestion. `picks` are option numbers (as shown in the UI and on
   // WhatsApp); `text` is a free-text answer. Delivered like any other prompt: straight into a
   // session running on the computer, or into our own process.
-  async function answerQuestion(id, { picks = [], text = '' }, ip) {
+  async function answerQuestion(id, { picks = [], text = '', perQuestion = null }, ip) {
     const q = await store.pendingQuestion(id);
     if (!q) throw httpErr(409, 'That question is no longer open.');
-    const { chosen, free, prompt } = buildAnswer(q, { picks, text });
+    const { chosen, free, prompt, answers } = buildAnswer(q, { picks, text, perQuestion });
 
     const run = runner.bySession(id);
-    const info = await store.sessionInfo(id);
+    const info = run ? null : await store.sessionInfo(id);
     const live = !run && info?.live;
-    if (live) await injectMessage(cfg.claudeHome, live, prompt);
-    else if (run) runner.writeUser(run, prompt);
-    else if (canStart) await runner.send({ sessionId: id, cwd: info?.cwd, text: prompt });
+    let delivered;
+    if (run && runner.answerAsk(id, answers)) delivered = 'answered'; // our own run: the real answer to the question
+    else if (live) {
+      // A session open in Claude Desktop or a terminal: its picker can't be answered from outside, so
+      // the answer goes in marked "now", which ends the waiting turn (closing the picker) and is
+      // Claude's next message.
+      await injectMessage(cfg.claudeHome, live, prompt, { priority: 'now' });
+      delivered = 'live';
+    } else if (run) { runner.writeUser(run, prompt); delivered = 'remote'; }
+    else if (canStart) { await runner.send({ sessionId: id, cwd: info?.cwd, text: prompt }); delivered = 'remote'; }
     else throw httpErr(409, 'That session is no longer running on the computer.');
-    audit(ip, 'answer', { sessionId: id, toolUseId: q.toolUseId, picks, text: free.slice(0, 200) });
+    audit(ip, 'answer', { sessionId: id, toolUseId: q.toolUseId, picks, text: (free || chosen.join(' · ')).slice(0, 200) });
     // (a WhatsApp reply gets its own confirmation from the notifier, so don't send a second one)
     notifier.answered(id, ip === 'whatsapp' ? '' : chosen.join(' · ') || free);
-    // a question open on the computer keeps its own picker; the answer waits in that session's queue
-    return { ok: true, answered: chosen, delivered: live ? 'live' : 'remote', queuedBehindPicker: !!live };
+    events.emit('question_answered', { sessionId: id, toolUseId: q.toolUseId, answered: chosen });
+    return { ok: true, answered: chosen, delivered, queuedBehindPicker: false };
   }
 
   // Files and Changes tabs. Never shown: Handoff's own secrets, Claude Code's login, the session inbox tokens.

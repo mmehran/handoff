@@ -132,6 +132,26 @@ async function turn(m) {
     return finish(answer);
   }
 
+  // "ask:" -> a multiple-choice question (AskUserQuestion), answered through the permission reply's
+  // updatedInput.answers, as Claude Code does
+  if (/^ask:/.test(text)) {
+    const qid = 'toolu_' + crypto.randomBytes(6).toString('hex');
+    const input = { questions: [
+      { header: 'Colour', question: 'Which colour?', multiSelect: false, options: [{ label: 'Red', description: 'warm' }, { label: 'Blue', description: 'cool' }] },
+      { header: 'Extras', question: 'Which extras?', multiSelect: true, options: [{ label: 'Stripes' }, { label: 'Dots' }] }] };
+    out(record({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: qid, name: 'AskUserQuestion', input }] } }));
+    out({ type: 'control_request', request_id: 'ask1', request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', tool_use_id: qid, input } });
+    const d = await new Promise(r => { pending = r; });
+    if (aborted) { abort = null; return finish('', { isError: true, subtype: 'error_during_execution' }); }
+    const ans = d.behavior === 'allow' ? d.updatedInput?.answers || {} : null;
+    const result = ans ? `Your questions have been answered: ${Object.entries(ans).map(([k, v]) => `"${k}"="${v}"`).join(', ')}` : 'denied: ' + d.message;
+    out(record({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: qid, content: result, is_error: !ans }] } }));
+    const final = ans ? `picked: ${JSON.stringify(ans)}` : `no answer: ${d.message}`;
+    say(final);
+    abort = null;
+    return finish(final);
+  }
+
   const toolId = 'toolu_' + crypto.randomBytes(6).toString('hex');
   const a1 = record({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: toolId, name: 'Write', input: { file_path: 'out.txt', content: text } }] } });
   out(a1);

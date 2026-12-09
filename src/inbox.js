@@ -24,7 +24,9 @@ function findInbox(claudeHome, pid) {
   return { sock, token };
 }
 
-export function injectMessage(claudeHome, live, text) {
+// priority 'now': Claude Code ends the turn it is in (e.g. one waiting on a question picker) and takes
+// this message next; otherwise it waits until the session is idle.
+export function injectMessage(claudeHome, live, text, { priority } = {}) {
   if (!Number.isInteger(live.pid)) throw httpErr(400, 'invalid session process');
   const inbox = findInbox(claudeHome, live.pid);
   if (!inbox) throw httpErr(409, 'this running session has no messaging inbox (update Claude Code or reopen the session); tick Fork instead');
@@ -33,7 +35,7 @@ export function injectMessage(claudeHome, live, text) {
     const timer = setTimeout(() => { c.destroy(); reject(httpErr(504, 'timed out delivering to the running session')); }, 5000);
     c.on('connect', () => {
       c.end(JSON.stringify({ type: 'auth', token: inbox.token }) + '\n' +
-            JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n');
+            JSON.stringify({ type: 'user', message: { role: 'user', content: text }, ...(priority === 'now' ? { priority } : {}) }) + '\n');
     });
     c.on('close', hadErr => { clearTimeout(timer); if (!hadErr) resolve(); });
     c.on('error', e => { clearTimeout(timer); reject(httpErr(502, `could not reach the running session: ${e.code || e.message}`)); });

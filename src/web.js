@@ -16,6 +16,7 @@ import { parseImages, saveForLiveSession } from './attachments.js';
 import { json, sse, readJson, clientIp, delay, BODY_WITH_PHOTOS } from './http-util.js';
 import { mentionedPorts } from './preview.js';
 import { SessionMeta, Shares, toMarkdown } from './organise.js';
+import { answerBody } from './notify.js';
 
 const PUBLIC = path.join(ROOT, 'public');
 const COOKIE = 'handoff_sid';
@@ -36,6 +37,11 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
   runner.on('run', r => broadcast('run', r));
   runner.on('permission', p => broadcast('permission', p));
   runner.on('permission_resolved', p => broadcast('permission_resolved', p));
+  // Claude's multiple-choice questions: open pages show the popup at once (our runs; questions in
+  // sessions open on the computer show up from the transcript a moment later)
+  runner.on('question', q => broadcast('question', { sessionId: q.sessionId, toolUseId: q.toolUseId }));
+  runner.on('question_resolved', q => broadcast('question_resolved', q));
+  core.events.on('question_answered', q => broadcast('question_resolved', { ...q, answered: true }));
   // open pages show a warning while WhatsApp alerts can't be delivered
   core.events.on('whatsapp', s => broadcast('whatsapp', s));
 
@@ -539,8 +545,7 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
 
   route('POST', /^\/api\/sessions\/([0-9a-f-]{36})\/answer$/, async (req, res, ctx, m) => {
     const b = await readJson(req);
-    const picks = Array.isArray(b.picks) ? b.picks.map(Number).filter(n => Number.isInteger(n) && n > 0 && n <= 80) : [];
-    json(res, 200, await answerQuestion(m[1], { picks, text: b.text }, ctx.ip));
+    json(res, 200, await answerQuestion(m[1], answerBody(b), ctx.ip));
   });
 
   // ---------- control ----------

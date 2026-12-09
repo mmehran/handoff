@@ -285,8 +285,10 @@ export class Runner extends EventEmitter {
 
   spawn({ cwd, resume, fork, mode, model, effort, api = null, feats = new Set() }) {
     const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
-      '--permission-prompt-tool', 'stdio', '--permission-mode', mode,
-      '--disallowedTools', 'AskUserQuestion'];
+      '--permission-prompt-tool', 'stdio', '--permission-mode', mode];
+    // Claude's multiple-choice questions come to Handoff as a permission request and are answered in
+    // the web app or on WhatsApp. A program using the API can't answer a question it doesn't expect.
+    if (api) args.push('--disallowedTools', 'AskUserQuestion');
     if (model) args.push('--model', model);
     if (effort) args.push('--effort', effort);
     if (resume) args.push('--resume', resume);
@@ -390,6 +392,7 @@ export class Runner extends EventEmitter {
   }
 
   askPermission(run, requestId, req) {
+    if (req.tool_name === 'AskUserQuestion') return this.askQuestion(run, requestId, req);
     const id = crypto.randomBytes(9).toString('base64url');
     let input = '';
     try { input = JSON.stringify(req.input, null, 1); } catch { /* ignore */ }
@@ -424,9 +427,56 @@ export class Runner extends EventEmitter {
     return true;
   }
 
+  // A multiple-choice question (AskUserQuestion) in one of our runs. Claude Code asks permission to
+  // show it; the reply carries the answers ({question text: chosen label(s) or typed text}), the same
+  // way Claude Desktop answers it, so Claude gets them as the tool's result.
+  askQuestion(run, requestId, req) {
+    this.dropAsk(run, 'Replaced by a newer question');
+    const input = req.input && typeof req.input === 'object' ? req.input : {};
+    const timer = setTimeout(() => this.dropAsk(run, 'No answer in time'), this.cfg.permissionTimeoutMinutes * 60e3);
+    timer.unref?.();
+    run.ask = { requestId, input, toolUseId: req.tool_use_id || null, at: Date.now(), timer };
+    run.status = 'waiting';
+    this.emit('question', { sessionId: run.sessionId, cwd: run.cwd, toolUseId: run.ask.toolUseId, input });
+    this.emitRun(run);
+  }
+
+  // The question a run is waiting on: { toolUseId, input, at }, or null.
+  askOf(sessionId) {
+    const a = this.bySession(sessionId)?.ask;
+    return a ? { toolUseId: a.toolUseId, input: a.input, at: a.at } : null;
+  }
+
+  // answers: { [question text]: answer }
+  answerAsk(sessionId, answers) {
+    const run = this.bySession(sessionId);
+    const a = run?.ask;
+    if (!a) return false;
+    clearTimeout(a.timer);
+    run.ask = null;
+    this.respond(run, a.requestId, { behavior: 'allow', updatedInput: { ...a.input, answers } });
+    if (run.status === 'waiting' && !run.pending.size) run.status = 'running';
+    this.emit('question_resolved', { sessionId, toolUseId: a.toolUseId, answered: true });
+    this.emitRun(run);
+    return true;
+  }
+
+  dropAsk(run, message) {
+    const a = run?.ask;
+    if (!a) return;
+    clearTimeout(a.timer);
+    run.ask = null;
+    if (run.status !== 'exited') {
+      this.respond(run, a.requestId, { behavior: 'deny', message });
+      if (run.status === 'waiting' && !run.pending.size) run.status = 'running';
+    }
+    this.emit('question_resolved', { sessionId: run.sessionId, toolUseId: a.toolUseId, answered: false });
+  }
+
   interrupt(sessionId) {
     const r = this.bySession(sessionId);
     if (!r) return false;
+    this.dropAsk(r, 'Interrupted');
     for (const id of [...r.pending]) this.decide(id, { allow: false, message: 'Interrupted' });
     this.control(r, { subtype: 'interrupt' });
     return true;
@@ -452,6 +502,7 @@ export class Runner extends EventEmitter {
   finish(run) {
     if (run.status === 'exited') return;
     run.status = 'exited';
+    this.dropAsk(run, 'exited');
     for (const id of [...run.pending]) { const p = this.permissions.get(id); if (p) { clearTimeout(p.timer); this.permissions.delete(id); this.emit('permission_resolved', { id, allow: false, sessionId: run.sessionId }); } }
     run._reject(new Error(run.lastError || 'claude exited before starting'));
     this.emitRun(run);

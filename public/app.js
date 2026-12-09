@@ -1003,6 +1003,18 @@ function connectEvents() {
   es.addEventListener('whatsapp', e => showWhatsApp(JSON.parse(e.data)));
   // a chat's queued steps changed (one was sent, or another device edited them)
   es.addEventListener('queue', e => window.dispatchEvent(new CustomEvent('handoff-queue', { detail: JSON.parse(e.data) })));
+  // Claude asked a question in one of Handoff's own sessions, or one was answered: the open chat
+  // shows or closes its popup; on another page, a note says where
+  es.addEventListener('question', e => {
+    const d = JSON.parse(e.data);
+    window.dispatchEvent(new CustomEvent('handoff-question', { detail: d }));
+    if (!location.hash.startsWith(`#/s/${d.sessionId}`)) {
+      toast('❓ Claude is asking you something — open the chat to answer (tap here)', 8000);
+      $('#toast').onclick = () => { $('#toast').hidden = true; $('#toast').onclick = null; location.hash = `#/s/${d.sessionId}`; };
+    }
+    if (navigator.vibrate) navigator.vibrate(150);
+  });
+  es.addEventListener('question_resolved', e => window.dispatchEvent(new CustomEvent('handoff-question', { detail: JSON.parse(e.data) })));
 }
 
 // WhatsApp alerts that can't be delivered fail silently, so say so at the top of every page until it's fixed.
@@ -1358,56 +1370,120 @@ function sessionCard(s) {
     h('div', { class: 's' }, [ago(s.mtime), s.size != null ? size(s.size) : '', ...(s.tags || []).map(t => '#' + t), s.archived ? 'archived' : '', s.id.slice(0, 8)].filter(Boolean).join(' · ')));
 }
 
-// A multiple-choice question from Claude (AskUserQuestion): tap an option, or type your own.
+// A multiple-choice question from Claude (AskUserQuestion), in the chat: what was asked, and an
+// Answer button that opens the popup (which also opens by itself while Claude is waiting).
 function questionCard(sessionId, e, onAnswered) {
-  const picks = new Set();
   const status = h('div', { class: 'q-status' });
-  const free = h('input', { type: 'text', placeholder: 'Or type your own answer…' });
-  const sendBtn = h('button', { class: 'btn primary' }, 'Send answer');
+  const answerBtn = h('button', { class: 'btn primary' }, e.questions.length > 1 ? `Answer ${e.questions.length} questions` : 'Answer');
   const card = h('div', { class: 'qcard' }, h('div', { class: 'q-head' }, '❓ Claude is asking you'));
-  const btns = [];
-
-  const submit = async (alsoFree) => {
-    if (!picks.size && !free.value.trim()) return toast('Pick an option or type an answer');
-    sendBtn.disabled = true;
-    try {
-      const r = await api('POST', `/api/sessions/${sessionId}/answer`, { picks: [...picks], text: alsoFree ? free.value : '' });
-      card.classList.add('answered');
-      for (const b of btns) b.disabled = true;
-      free.disabled = true; sendBtn.hidden = true;
-      status.textContent = r.queuedBehindPicker
-        ? 'Sent. The laptop is still showing this question — close it there (Esc) and your answer runs next.'
-        : 'Answer sent to Claude.';
-      onAnswered?.();
-    } catch (x) { toast(x.message, 6000); sendBtn.disabled = false; }
-  };
-
+  card.dataset.tool = e.id;
   for (const q of e.questions) {
     if (q.header) card.append(h('div', { class: 'q-tag' }, q.header));
     card.append(h('div', { class: 'q-text' }, q.question));
-    for (const o of q.options) {
-      const b = h('button', { class: 'q-opt', onclick: () => {
-        if (!q.multiSelect) for (const other of btns) if (other.dataset.q === String(q.question)) { picks.delete(+other.dataset.n); other.classList.remove('on'); }
-        const on = !picks.has(o.n);
-        if (on) picks.add(o.n); else picks.delete(o.n);
-        b.classList.toggle('on', on);
-      } }, h('span', { class: 'q-n' }, o.n), h('span', {}, h('b', {}, o.label), o.description ? h('div', { class: 'q-desc' }, o.description) : null));
-      b.dataset.q = String(q.question); b.dataset.n = String(o.n);
-      btns.push(b); card.append(b);
-    }
+    card.append(h('ul', { class: 'q-list' }, ...q.options.map(o => h('li', {}, h('b', {}, o.label), o.description ? ` — ${o.description}` : ''))));
   }
-  free.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); submit(true); } });
-  sendBtn.addEventListener('click', () => submit(true));
-  card.append(free, h('div', { class: 'row' }, sendBtn), status);
+  const sent = r => {
+    card.classList.add('answered');
+    answerBtn.hidden = true;
+    status.textContent = `Answered: ${(r.answered || []).join(' · ') || 'sent'}`;
+    onAnswered?.(r);
+  };
+  card.open = () => questionPopup(sessionId, { toolUseId: e.id, questions: e.questions }, { onAnswered: sent });
+  answerBtn.addEventListener('click', () => card.open());
+  card.append(h('div', { class: 'row' }, answerBtn), status);
   return card;
 }
 
+// The popup, as in Claude Desktop: one question per step (tabs on top when there are several),
+// options to choose (one, or several when Claude allows it), "Something else" to type an answer,
+// and Back / Next / Submit. Closing it (×, Esc, tapping outside) keeps the question open.
+function questionPopup(sessionId, q, { onAnswered } = {}) {
+  if (state.qPopup?.toolUseId === q.toolUseId) return state.qPopup;
+  state.qPopup?.close();
+  const qs = q.questions;
+  const ans = qs.map(() => ({ picks: new Set(), text: '' }));
+  const done = i => ans[i].picks.size > 0 || ans[i].text.trim() !== '';
+  let i = 0, busy = false;
+  const body = h('div', { class: 'qpop' });
+
+  const render = () => {
+    const qq = qs[i], a = ans[i], last = i === qs.length - 1;
+    const tabs = qs.length > 1 ? h('div', { class: 'qpop-tabs', role: 'tablist' }, ...qs.map((x, k) =>
+      h('button', { class: 'qpop-tab' + (k === i ? ' on' : '') + (done(k) ? ' done' : ''), role: 'tab', 'aria-selected': String(k === i), onclick: () => { i = k; render(); } },
+        done(k) && k !== i ? '✓ ' : '', x.header || `Question ${k + 1}`))) : (qq.header ? h('div', { class: 'q-tag' }, qq.header) : null);
+    const pickOpt = o => {
+      if (qq.multiSelect) { if (a.picks.has(o.n)) a.picks.delete(o.n); else a.picks.add(o.n); }
+      else { const was = a.picks.has(o.n); a.picks.clear(); if (!was) a.picks.add(o.n); a.text = ''; }
+      render();
+    };
+    const opts = qq.options.map((o, k) => h('button', {
+      class: 'q-opt' + (a.picks.has(o.n) ? ' on' : ''), role: qq.multiSelect ? 'checkbox' : 'radio', 'aria-checked': String(a.picks.has(o.n)), onclick: () => pickOpt(o)
+    }, h('span', { class: 'q-n' + (qq.multiSelect ? ' sq' : '') }, a.picks.has(o.n) && qq.multiSelect ? '✓' : String(k + 1)),
+      h('span', {}, h('b', {}, o.label), o.description ? h('div', { class: 'q-desc' }, o.description) : null)));
+    const other = h('input', { type: 'text', class: 'qpop-other', placeholder: 'Something else… (type your own answer)', value: a.text, enterkeyhint: last ? 'send' : 'next' });
+    other.addEventListener('input', () => {
+      a.text = other.value;
+      if (a.text.trim() && !qq.multiSelect && a.picks.size) { a.picks.clear(); for (const b of opts) { b.classList.remove('on'); b.setAttribute('aria-checked', 'false'); } }
+      next.disabled = busy || !done(i);
+    });
+    other.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); go(); } });
+    const back = h('button', { class: 'btn', hidden: i === 0, onclick: () => { i--; render(); } }, 'Back');
+    const next = h('button', { class: 'btn primary', disabled: busy || !done(i), onclick: () => go() }, busy ? 'Sending…' : last ? 'Submit' : 'Next');
+    body.replaceChildren(...[
+      tabs,
+      h('div', { class: 'qpop-q' }, qq.question),
+      qq.multiSelect ? h('div', { class: 'small muted' }, 'Choose any that apply') : null,
+      h('div', { class: 'qpop-opts', role: qq.multiSelect ? 'group' : 'radiogroup' }, ...opts),
+      other,
+      h('div', { class: 'row qpop-foot' }, qs.length > 1 ? h('span', { class: 'small muted' }, `${i + 1} of ${qs.length}`) : null, h('span', { class: 'grow' }), back, next)
+    ].filter(Boolean));
+    // keys 1–9 pick an option (when not typing)
+    body.onkeydown = ev => {
+      if (ev.target === other || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      const n = Number(ev.key);
+      if (n >= 1 && n <= qq.options.length) { ev.preventDefault(); pickOpt(qq.options[n - 1]); }
+      else if (ev.key === 'Enter' && done(i)) { ev.preventDefault(); go(); }
+    };
+    (body.querySelector('.q-opt.on') || body.querySelector('.q-opt') || other).focus({ preventScroll: true });
+  };
+
+  const go = async () => {
+    if (busy || !done(i)) return;
+    if (i < qs.length - 1) { i++; return render(); }
+    const missing = ans.findIndex((x, k) => !done(k));
+    if (missing >= 0) { i = missing; render(); return toast('Answer every question first'); }
+    busy = true; render();
+    try {
+      const r = await api('POST', `/api/sessions/${sessionId}/answer`, { perQuestion: ans.map(x => ({ picks: [...x.picks], text: x.text })) });
+      self.done = true; close();
+      toast(r.delivered === 'live' ? 'Answer sent. The question on the laptop closes and Claude carries on.' : 'Answer sent to Claude.', 5000);
+      onAnswered?.(r);
+    } catch (x) { busy = false; render(); toast(x.message, 6000); }
+  };
+
+  const shut = openSheet(qs.length > 1 ? `Claude is asking you ${qs.length} questions` : 'Claude is asking you', body);
+  // close(true): closed by the page (left the chat, answered elsewhere), not by you
+  const close = (quiet = false) => { if (quiet) self.quiet = true; shut(); if (state.qPopup === self) state.qPopup = null; };
+  // closed without answering (×, Esc, outside): remember it so it doesn't pop up again by itself
+  const overlay = body.closest('.overlay');
+  new MutationObserver((_, obs) => { if (!overlay.isConnected) { obs.disconnect(); if (!self.done && !self.quiet) (state.qDismissed ||= new Set()).add(q.toolUseId); if (state.qPopup === self) state.qPopup = null; } })
+    .observe(document.body, { childList: true });
+  const self = { sessionId, toolUseId: q.toolUseId, close, done: false };
+  state.qPopup = self;
+  render();
+  return self;
+}
+
+// The question's result arrived (answered here, on the laptop, or on WhatsApp).
 function answerQuestionCard(card, text) {
-  if (card.classList.contains('answered')) return;
   card.classList.add('answered');
-  for (const b of card.querySelectorAll('button, input')) b.disabled = true;
-  const m = /answered:?\s*(.*)$/is.exec(String(text || ''));
-  card.append(h('div', { class: 'q-status' }, 'Answered' + (m && m[1] ? ': ' + m[1].slice(0, 300) : '')));
+  for (const b of card.querySelectorAll('button')) b.hidden = true;
+  if (state.qPopup?.toolUseId && card.dataset.tool === state.qPopup.toolUseId && !state.qPopup.done) state.qPopup.close(true);
+  const status = card.querySelector('.q-status');
+  if (!status || status.textContent) return; // already says what was sent from here
+  const s = String(text || '');
+  const pairs = [...s.matchAll(/"([^"]*)"="([^"]*)"/g)].map(m => m[2]);
+  status.textContent = pairs.length ? `Answered: ${pairs.join(' · ')}` : /interrupt/i.test(s) ? 'Closed without an answer' : `Answered${s ? ': ' + s.slice(0, 300) : ''}`;
 }
 
 // ---------- code colouring (small and dependency-free; enough to read code on a phone) ----------
@@ -2466,17 +2542,33 @@ async function sessionView(id, params = new URLSearchParams()) {
     stopBtn.hidden = !r; intBtn.hidden = !r || r.status === 'idle';
     working.hidden = !['running', 'busy', 'waiting', 'starting'].includes(st);
     idleNow = working.hidden; updateQuick();
-    working.lastChild.textContent = st === 'waiting' ? 'Waiting for your approval…' : 'Claude is working…';
+    working.lastChild.textContent = st === 'waiting' ? (info.question ? 'Waiting for your answer…' : 'Waiting for your approval…') : 'Claude is working…';
     settings.textContent = r ? [r.model && r.model !== 'default' ? r.model : 'default model', r.effort ? `${EFFORT_LABELS[r.effort] || r.effort} effort` : null, MODE_LABELS[r.mode] || r.mode].filter(Boolean).join(' · ') : '';
     settings.hidden = !r;
     updateNotice();
   };
   // laptop-side status (busy/idle) changes outside our runner, so re-check it every 5s
-  const refreshInfo = () => api('GET', `/api/sessions/${id}`).then(i => { info = { ...i, run: state.runs.get(id) || i.run }; setStatus(); }).catch(() => {});
+  // Claude's question: the popup opens by itself while Claude waits on it (unless you closed it; the
+  // card's Answer button opens it again), and closes if it was answered somewhere else
+  const askNow = () => {
+    if (stale()) return;
+    const q = info.question, open = state.qPopup;
+    if (open && open.sessionId === id && !open.done && open.toolUseId !== q?.toolUseId) {
+      open.close(true);
+      toast('That question was answered somewhere else.');
+    }
+    if (!q || state.qPopup || state.qDismissed?.has(q.toolUseId)) return;
+    const card = questions.get(q.toolUseId);
+    if (card) card.open();
+    else questionPopup(id, q, { onAnswered: () => { info.question = null; updateNotice(); } });
+  };
+  const refreshInfo = () => api('GET', `/api/sessions/${id}`).then(i => { info = { ...i, run: state.runs.get(id) || i.run }; setStatus(); askNow(); }).catch(() => {});
   setStatus();
   runListeners = [r => { if (!r || r.sessionId === id) setStatus(); }];
   const infoTimer = setInterval(refreshInfo, 5000);
-  state.cleanup.push(() => clearInterval(infoTimer));
+  const onQuestion = ev => { if (ev.detail?.sessionId === id) refreshInfo(); };
+  window.addEventListener('handoff-question', onQuestion);
+  state.cleanup.push(() => { clearInterval(infoTimer); window.removeEventListener('handoff-question', onQuestion); if (state.qPopup?.sessionId === id) state.qPopup.close(true); });
 
   // initial history (newest part), then live updates
   const [t] = await Promise.all([api('GET', `/api/sessions/${id}/transcript`), loadActivity()]);
@@ -2493,6 +2585,7 @@ async function sessionView(id, params = new URLSearchParams()) {
   };
   if (!t.events.length && t.size === 0) msgs.append(h('div', { class: 'msg system' }, 'Waiting for the session to start…'));
   if (!chat.hidden) scrollTo(0, document.body.scrollHeight);
+  askNow();
 
   // Live: event stream first; if it hasn't said "ready" within 5s (a proxy is buffering it),
   // fall back to fetching only the new part of the transcript every 2s.
