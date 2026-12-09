@@ -18,8 +18,29 @@ function fresh(file) {
   return {
     file, offset: 0, todos: [], creates: new Map(), nextTask: 1, plan: null,
     files: new Map(), commands: [], commandById: new Map(), agents: new Map(), tools: 0,
-    first: 0, last: 0, prompts: 0
+    first: 0, last: 0, prompts: 0, open: new Map()
   };
+}
+
+// The step list Claude Desktop's Code tab shows under a message comes from its own tool
+// (mcp__ccd_turn__update_plan): the whole list ({items}), or a move ({advance}, or {done, start}
+// with 1-based step numbers). Its wrap-up tool (…__wrap_up) checks off the step in progress.
+const isPlanTool = n => /(^|__)update_plan$/.test(n);
+const isWrapUp = n => /^mcp__ccd_turn__wrap_up$/.test(n);
+// tools that are bookkeeping, not work: never shown as "running now"
+const NOT_WORK = n => isPlanTool(n) || isWrapUp(n) || /^(TodoWrite|TaskCreate|TaskUpdate|TaskList|TaskGet|AskUserQuestion|ExitPlanMode|EnterPlanMode|ToolSearch)$/.test(n);
+const MAX_OPEN = 50;
+
+// a short line for a tool that is running: "Running subagent: Check builds", "Bash: npm test"
+function runningLine(name, i) {
+  if (AGENT_TOOLS.has(name)) return { kind: 'agent', text: clip(i.description || i.subagent_type || 'subagent', 120) };
+  if (SHELL_TOOLS.has(name)) return { kind: 'shell', text: clip(i.description || i.command || name, 120) };
+  if (FILE_TOOLS.has(name)) return { kind: 'file', text: clip(String(i.file_path || i.notebook_path || '').split(/[\\/]/).pop() || name, 120) };
+  if (/^(Read|Grep|Glob)$/.test(name)) return { kind: 'read', text: clip(String(i.file_path || i.pattern || i.path || '').split(/[\\/]/).pop(), 120) };
+  if (/^Web(Fetch|Search)$/.test(name)) return { kind: 'web', text: clip(i.query || i.url || '', 120) };
+  if (name === 'Workflow') return { kind: 'agent', text: 'workflow' };
+  if (/^mcp__/.test(name)) return { kind: 'tool', text: name.replace(/^mcp__/, '').replace(/__/g, ' · ').replace(/_/g, ' ') };
+  return { kind: 'tool', text: '' };
 }
 
 export class Activity {
@@ -89,7 +110,31 @@ export class Activity {
     s.tools++;
     const i = b.input && typeof b.input === 'object' ? b.input : {};
     const item = (subject, status, activeForm) => ({ id: String(s.nextTask++), subject: clip(subject, 300), status: STATUSES.has(status) ? status : 'pending', activeForm: clip(activeForm || '', 300) });
-    if (b.name === 'TodoWrite' && Array.isArray(i.todos)) {
+    if (!NOT_WORK(b.name)) {
+      s.open.set(b.id, { name: b.name, ts, ...runningLine(b.name, i) });
+      if (s.open.size > MAX_OPEN) s.open.delete(s.open.keys().next().value);
+    }
+    if (isPlanTool(b.name)) {
+      if (Array.isArray(i.items)) {
+        s.nextTask = 1;
+        s.todos = i.items.slice(0, MAX_TODOS).map(t => item(t?.content ?? t?.subject, t?.status, t?.activeForm));
+      } else {
+        const L = s.todos;
+        if (i.advance) {
+          const cur = L.findIndex(t => t.status === 'in_progress');
+          if (cur >= 0) L[cur].status = 'completed';
+          const nxt = L.findIndex((t, k) => k > cur && t.status === 'pending');
+          if (nxt >= 0) L[nxt].status = 'in_progress';
+        }
+        if (Array.isArray(i.done)) for (const n of i.done) if (L[n - 1]) L[n - 1].status = 'completed';
+        if (Number.isInteger(i.start) && L[i.start - 1]) {
+          for (const t of L) if (t.status === 'in_progress') t.status = 'completed';
+          L[i.start - 1].status = 'in_progress';
+        }
+      }
+    } else if (isWrapUp(b.name)) {
+      for (const t of s.todos) if (t.status === 'in_progress') t.status = 'completed';
+    } else if (b.name === 'TodoWrite' && Array.isArray(i.todos)) {
       s.nextTask = 1;
       s.todos = i.todos.slice(0, MAX_TODOS).map(t => item(t.content ?? t.subject, t.status, t.activeForm));
     } else if (b.name === 'TaskCreate') {
@@ -129,6 +174,7 @@ export class Activity {
 
   result(s, b, o) {
     const id = b.tool_use_id, text = textOf(b.content);
+    s.open.delete(id);
     const created = s.creates.get(id);
     if (created) {
       s.creates.delete(id);
@@ -170,6 +216,9 @@ function summary(s) {
     commands: s.commands.slice(-100).reverse().map(({ id, ...c }) => c),
     commandCount: s.commands.length,
     agents: [...s.agents.values()].reverse().map(a => ({ ...a })),
-    tools: s.tools, prompts: s.prompts, first: s.first, last: s.last
+    tools: s.tools, prompts: s.prompts, first: s.first, last: s.last,
+    // tools started and not finished yet, newest first (only meaningful while the session is busy;
+    // a session that stopped mid-tool leaves some here)
+    running: [...s.open.values()].reverse().slice(0, 10).map(r => ({ ...r }))
   };
 }

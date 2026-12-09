@@ -2299,7 +2299,7 @@ async function sessionView(id, params = new URLSearchParams()) {
   // Claude's to-do list for this chat: one line with progress and what it is doing now, which opens
   // into the whole checklist. Pinned with the header, so it stays in view.
   const todoBox = h('details', { class: 'todos', hidden: true });
-  todoBox.open = store.get('todosOpen', false);
+  todoBox.open = store.get('todosOpen', true);
   todoBox.addEventListener('toggle', () => store.set('todosOpen', todoBox.open));
   let activity = { todos: [], plan: null, files: [], commands: [], commandCount: 0, agents: [], tools: 0, prompts: 0, first: 0, last: 0, loading: true };
   const renderTodos = list => {
@@ -2308,7 +2308,7 @@ async function sessionView(id, params = new URLSearchParams()) {
     const done = list.filter(x => x.status === 'completed').length, now = list.find(x => x.status === 'in_progress');
     const bar = h('span', { class: 'todo-bar' }, h('span', {}));
     bar.firstChild.style.width = Math.round(done / list.length * 100) + '%';
-    const mark = { completed: '✓', in_progress: '◐', pending: '○' };
+    const mark = { completed: '✓', in_progress: '', pending: '' }; // in progress spins, pending is a dashed ring (CSS)
     todoBox.replaceChildren(
       h('summary', {}, h('span', { class: 'todo-count' }, done === list.length ? `✓ All ${list.length} done` : `${done} of ${list.length} done`),
         h('span', { class: 'todo-now' }, now ? (now.activeForm || now.subject) : done === list.length ? '' : 'To-do list'), bar),
@@ -2317,7 +2317,7 @@ async function sessionView(id, params = new URLSearchParams()) {
   // to-do list, plan and the rest of the overview come from the whole transcript on the server
   let actTimer = null;
   const loadActivity = async () => {
-    try { activity = await api('GET', `/api/sessions/${id}/activity`); renderTodos(activity.todos); window.dispatchEvent(new Event('handoff-activity')); } catch { /* next change tries again */ }
+    try { activity = await api('GET', `/api/sessions/${id}/activity`); renderTodos(activity.todos); if (!working.hidden) workText(); window.dispatchEvent(new Event('handoff-activity')); } catch { /* next change tries again */ }
   };
   const activitySoon = () => { clearTimeout(actTimer); actTimer = setTimeout(loadActivity, 700); };
   state.cleanup.push(() => clearTimeout(actTimer));
@@ -2328,7 +2328,28 @@ async function sessionView(id, params = new URLSearchParams()) {
     h('div', { class: 'session-bar' }, status, apiChip(info.via), h('div', { class: 'cwd mono', title: info.cwd || '' }, h('span', { dir: 'ltr' }, info.cwd || '')), findBtn, muteBtn, moreBtn, intBtn, stopBtn),
     settings, todoBox);
   const msgs = h('div', { id: 'msgs' });
-  const working = h('div', { class: 'working', hidden: true }, h('span', { class: 'spinner' }), h('span', { class: 'wtext' }, 'Claude is working…'));
+  const working = h('div', { class: 'working', hidden: true }, h('span', { class: 'spinner' }), h('span', { class: 'wtext' }, 'Claude is working…'), h('span', { class: 'wtime' }));
+  // What Claude is doing right now, with how long it has been at it, like Claude Desktop's
+  // "Running subagent 7m 11s": the newest tool started and not finished, from the activity reader.
+  let workState = '';
+  const RUN_LABEL = { agent: 'Running subagent', shell: 'Running', file: 'Editing', read: 'Reading', web: 'Searching the web', tool: 'Using a tool' };
+  const elapsed = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`; };
+  const workText = () => {
+    const [txt, time] = [working.querySelector('.wtext'), working.querySelector('.wtime')];
+    if (workState === 'waiting') { txt.textContent = info.question ? 'Waiting for your answer…' : 'Waiting for your approval…'; time.textContent = ''; return; }
+    const r = (activity.running || [])[0];
+    const bg = (activity.agents || []).filter(a => a.status === 'background').length;
+    // only trust "running now" if it started after the last thing we know Claude finished
+    if (r && r.ts && Date.now() - r.ts < 6 * 3600e3) {
+      txt.textContent = `${RUN_LABEL[r.kind] || 'Working'}${r.text ? ': ' + r.text : ''}`;
+      time.textContent = elapsed(Date.now() - r.ts) + (bg ? ` · ${bg} in the background` : '');
+    } else {
+      txt.textContent = 'Claude is working…';
+      time.textContent = bg ? `${bg} subagent${bg > 1 ? 's' : ''} in the background` : '';
+    }
+  };
+  const workTimer = setInterval(() => { if (!working.hidden) workText(); }, 1000);
+  state.cleanup.push(() => clearInterval(workTimer));
   const older = h('button', { class: 'btn', hidden: true }, 'Load older messages');
 
   // composer
@@ -2417,6 +2438,8 @@ async function sessionView(id, params = new URLSearchParams()) {
       return card;
     }
     if (e.kind === 'tool_use' && QUIET_TOOLS.has(e.name)) { quiet.add(e.id); return h('div', { class: 'msg system todo-line' }, todoLine(e)); }
+    // Claude Desktop's step list and wrap-up: the pinned step list shows these, so no row in the chat
+    if (e.kind === 'tool_use' && /^mcp__ccd_turn__(update_plan|wrap_up)$/.test(e.name)) { quiet.add(e.id); return null; }
     if (e.kind === 'question') {
       const card = questionCard(id, e, () => info.question = null);
       questions.set(e.id, card);
@@ -2586,7 +2609,8 @@ async function sessionView(id, params = new URLSearchParams()) {
     stopBtn.hidden = !r; intBtn.hidden = !r || r.status === 'idle';
     working.hidden = !['running', 'busy', 'waiting', 'starting'].includes(st);
     idleNow = working.hidden; updateQuick();
-    working.lastChild.textContent = st === 'waiting' ? (info.question ? 'Waiting for your answer…' : 'Waiting for your approval…') : 'Claude is working…';
+    workState = st;
+    workText();
     settings.textContent = r ? [r.model && r.model !== 'default' ? r.model : 'default model', r.effort ? `${EFFORT_LABELS[r.effort] || r.effort} effort` : null, MODE_LABELS[r.mode] || r.mode].filter(Boolean).join(' · ') : '';
     settings.hidden = !r;
     updateNotice();
@@ -2607,7 +2631,10 @@ async function sessionView(id, params = new URLSearchParams()) {
     if (card) card.open();
     else questionPopup(id, q, { onAnswered: () => { info.question = null; updateNotice(); } });
   };
-  const refreshInfo = () => api('GET', `/api/sessions/${id}`).then(i => { info = { ...i, run: state.runs.get(id) || i.run }; setStatus(); askNow(); }).catch(() => {});
+  const refreshInfo = () => api('GET', `/api/sessions/${id}`).then(i => {
+    info = { ...i, run: state.runs.get(id) || i.run }; setStatus(); askNow();
+    if (!working.hidden) activitySoon(); // steps and "running now" move while Claude works
+  }).catch(() => {});
   setStatus();
   runListeners = [r => { if (!r || r.sessionId === id) setStatus(); }];
   const infoTimer = setInterval(refreshInfo, 5000);

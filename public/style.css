@@ -242,6 +242,15 @@ body.two-pane .session-head { margin: -18px -28px 14px; padding: 12px 28px 0; }
 .todo-list li.completed { color: var(--muted); } .todo-list li.completed > span:last-child { text-decoration: line-through; text-decoration-color: var(--faint); }
 .todo-list li.completed .todo-mark { color: var(--ok); }
 .todo-list li.in_progress { font-weight: 620; } .todo-list li.in_progress .todo-mark { color: var(--accent); }
+/* step marks, as in Claude Desktop: a filled tick, a spinning ring, a dashed ring */
+.todo-list .todo-mark { width: 16px; height: 16px; margin-top: 2px; display: grid; place-items: center; border-radius: 50%; font-size: 10px; font-weight: 800; line-height: 1; }
+.todo-list li.completed .todo-mark { background: var(--muted); color: var(--surface); }
+.todo-list li.in_progress .todo-mark { border: 2px solid var(--border-strong); border-top-color: var(--accent); animation: spin .9s linear infinite; }
+.todo-list li.pending .todo-mark { border: 1.5px dashed var(--faint); }
+.todo-list li.pending { color: var(--muted); }
+.working .wtext { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.working .wtime { flex: none; font-variant-numeric: tabular-nums; color: var(--faint); }
+@media (prefers-reduced-motion: reduce) { .todo-list li.in_progress .todo-mark { animation: none; border-top-color: var(--accent); } }
 .msg.system.todo-line { text-align: left; font-size: 12.5px; padding: 0 4px; }
 /* Claude's plan */
 .plancard { border: 1.5px solid var(--accent); border-radius: var(--radius-l); background: var(--surface); padding: 12px 14px; box-shadow: var(--shadow-1); }

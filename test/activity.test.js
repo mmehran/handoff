@@ -102,3 +102,36 @@ test('sub-agent runs: listed from their files next to the chat, and readable', a
   assert.equal(await store.readSubagent(id, 'missing'), null);
   assert.deepEqual(await store.subagents(crypto.randomUUID()), null);
 });
+
+test('activity: the step list Claude Desktop shows (update_plan), and what is running now', async () => {
+  const { id, file, activity } = setup();
+  const P = 'mcp__ccd_turn__update_plan';
+  fs.writeFileSync(file,
+    line({ type: 'user', timestamp: at(), message: { content: 'Split it into phases' } }) +
+    use('p1', P, { items: [{ content: 'Re-read the plan', status: 'in_progress' }, { content: 'Split phases', status: 'pending' }, { content: 'Implement', status: 'pending' }, { content: 'Report', status: 'pending' }], scope: 'first_task' }) + result('p1', 'Plan shown (4 steps).') +
+    use('p2', P, { advance: true }) + result('p2', 'ok'));
+  let a = await activity.of(id);
+  assert.deepEqual(a.todos.map(t => t.status), ['completed', 'in_progress', 'pending', 'pending']);
+  assert.equal(a.todos[1].subject, 'Split phases');
+  assert.deepEqual(a.running, [], 'bookkeeping is not "running"');
+
+  // {done, start}: out of order; then a subagent and a command start and the agent is still going
+  fs.appendFileSync(file,
+    use('p3', P, { done: [2], start: 4 }) + result('p3', 'ok') +
+    use('ag', 'Agent', { description: 'Implement phase 1', subagent_type: 'general-purpose', prompt: 'x' }) +
+    use('sh', 'Bash', { command: 'npm test', description: 'Run the tests' }) + result('sh', 'ok'));
+  a = await activity.of(id);
+  assert.deepEqual(a.todos.map(t => t.status), ['completed', 'completed', 'pending', 'in_progress']);
+  assert.equal(a.running.length, 1);
+  assert.equal(a.running[0].kind, 'agent');
+  assert.equal(a.running[0].text, 'Implement phase 1');
+  assert.ok(a.running[0].ts > 0);
+
+  // the agent finishes; wrap-up checks off the step in progress; a new list replaces the old one
+  fs.appendFileSync(file, result('ag', 'done') + use('w', 'mcp__ccd_turn__wrap_up', { recap: 'x' }) + result('w', 'ok'));
+  a = await activity.of(id);
+  assert.deepEqual(a.running, []);
+  assert.equal(a.todos[3].status, 'completed');
+  fs.appendFileSync(file, use('p4', P, { items: [{ content: 'Next task', status: 'in_progress' }], scope: 'continuation' }));
+  assert.deepEqual((await activity.of(id)).todos.map(t => t.subject), ['Next task']);
+});
