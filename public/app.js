@@ -11,6 +11,40 @@ const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem('handoff.' + k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('handoff.' + k, JSON.stringify(v)); } catch { /* private mode */ } }
 };
+// A short two-note chime when Claude asks a question (menu → "Sound for questions"), made with the
+// Web Audio API: no sound file. Browsers only allow sound after the page has been touched once, so
+// the audio is unlocked on the first tap or key press.
+const chime = (() => {
+  let ctx = null;
+  const unlock = () => {
+    try { ctx ||= new (window.AudioContext || window.webkitAudioContext)(); if (ctx.state === 'suspended') ctx.resume(); } catch { /* no audio */ }
+  };
+  addEventListener('pointerdown', unlock, { passive: true });
+  addEventListener('keydown', unlock);
+  return (force = false) => {
+    if (!force && !store.get('questionSound', true)) return;
+    unlock();
+    if (!ctx || ctx.state !== 'running') return;
+    const t = ctx.currentTime;
+    for (const [freq, at] of [[659.25, 0], [880, 0.14]]) { // E5, then A5
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine'; o.frequency.value = freq;
+      g.gain.setValueAtTime(0.0001, t + at);
+      g.gain.exponentialRampToValueAtTime(0.18, t + at + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + at + 0.32);
+      o.connect(g).connect(ctx.destination);
+      o.start(t + at); o.stop(t + at + 0.34);
+    }
+  };
+})();
+// once per question, however many ways it is noticed
+const announceQuestion = toolUseId => {
+  state.announced ||= new Set();
+  if (toolUseId && state.announced.has(toolUseId)) return;
+  if (toolUseId) state.announced.add(toolUseId);
+  chime();
+  if (navigator.vibrate) navigator.vibrate(150);
+};
 const optionsReady = () => state.options ? Promise.resolve(state.options)
   : (state.optionsP ||= api('GET', '/api/options').then(o => (state.options = o)).catch(() => null));
 
@@ -272,6 +306,15 @@ function applyTheme(t = store.get('theme', 'system')) {
   $('meta[name=theme-color]')?.setAttribute('content', dark ? '#171a20' : '#ffffff');
 }
 darkQuery.addEventListener?.('change', () => applyTheme());
+// menu: the question chime on or off, for this device; "Test" plays it
+function soundSwitch() {
+  const box = h('input', { type: 'checkbox', id: 'q-sound' });
+  box.checked = store.get('questionSound', true);
+  box.addEventListener('change', () => { store.set('questionSound', box.checked); if (box.checked) chime(true); });
+  return h('div', { class: 'row menu-theme' },
+    h('label', { for: 'q-sound', class: 'row grow' }, box, 'Sound when Claude asks a question'),
+    h('button', { class: 'btn sm', type: 'button', onclick: () => chime(true) }, 'Test'));
+}
 function themePicker() {
   const cur = store.get('theme', 'system');
   const seg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Theme' });
@@ -314,6 +357,7 @@ function openSheet(title, ...body) {
 $('#menu').addEventListener('click', () => {
   const close = openSheet('Menu',
     h('div', { class: 'row menu-theme' }, h('span', { class: 'grow' }, 'Theme'), themePicker()),
+    soundSwitch(),
     h('div', { class: 'list menu' },
       h('button', { class: 'btn', onclick: () => { close(); location.hash = '#/new'; } }, '＋ New session'),
       h('button', { class: 'btn', onclick: () => { close(); showPreview(); } }, '🖥 Preview an app…'),
@@ -1012,7 +1056,7 @@ function connectEvents() {
       toast('❓ Claude is asking you something — open the chat to answer (tap here)', 8000);
       $('#toast').onclick = () => { $('#toast').hidden = true; $('#toast').onclick = null; location.hash = `#/s/${d.sessionId}`; };
     }
-    if (navigator.vibrate) navigator.vibrate(150);
+    announceQuestion(d.toolUseId);
   });
   es.addEventListener('question_resolved', e => window.dispatchEvent(new CustomEvent('handoff-question', { detail: JSON.parse(e.data) })));
 }
@@ -2558,6 +2602,7 @@ async function sessionView(id, params = new URLSearchParams()) {
       toast('That question was answered somewhere else.');
     }
     if (!q || state.qPopup || state.qDismissed?.has(q.toolUseId)) return;
+    announceQuestion(q.toolUseId);
     const card = questions.get(q.toolUseId);
     if (card) card.open();
     else questionPopup(id, q, { onAnswered: () => { info.question = null; updateNotice(); } });
