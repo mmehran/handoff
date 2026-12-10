@@ -165,3 +165,24 @@ Off unless `HANDOFF_PREVIEW_HOSTNAME` is set (see [docs/preview.md](preview.md))
 ## Reporting a vulnerability
 
 Please report security issues privately to the maintainer instead of opening a public issue.
+
+## Teammates
+
+Teammates (see [Teammates](team.md)) sign in with a name and their own password; their sign-ins are
+limited by the same brute-force protection as yours, and carry no 2FA. Every request from a teammate is
+checked on the server against a default-deny list: read-only routes for viewers, plus approving tools
+and answering questions for approvers; project files only when the owner turns that on. Settings, API
+keys, the preview, schedules, usage, the laptop, and starting or steering Claude stay the owner's.
+Making an invite link asks for the owner's 2FA code again. Invite tokens are random, single-use,
+expire after 7 days and are stored only as SHA-256 hashes; passwords as scrypt hashes. Removing a
+teammate, or making them a new link, ends their sign-ins at once. Each of their actions is in the audit
+log with their name.
+
+## Shared files and scheduled prompts
+
+Files shared to Handoff from a phone are saved only inside the chosen project's `.handoff-uploads`
+folder (a plain folder, git-ignored, files over a week old cleared), with names Handoff makes up, and
+are written without following links. Up to 6 files of 10 MB each, 25 MB in all.
+
+Scheduled prompts run as Handoff runs with the mode you chose for them; with Bypass permissions Claude
+acts without asking, unattended. The daily spending cap applies to them.

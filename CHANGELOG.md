@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.7.0 (2026-12-10)
 
 ### Added
 - **Teammate access** (menu → People): invite someone with a one-time link (7 days, asks for your 2FA code); they pick their own password and sign in with their name. **Viewers** can read chats live; **approvers** can also approve tools and answer Claude's questions. Only you can start or steer Claude, change settings or reach files (files and changes can be opened to teammates with a switch). Every action a teammate takes is in the audit log under their name, with an Activity view per person; changing a role applies at once, and removing someone or making a new link signs them out.

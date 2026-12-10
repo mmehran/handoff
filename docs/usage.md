@@ -34,3 +34,33 @@ read it as "what this would cost on the API". A model Handoff has no price for s
 The first count reads every transcript and can take half a minute, so Handoff does it in the background
 shortly after it starts. After that only new lines are read. The running totals are kept in
 `data/usage-cache.json`; deleting that file only means counting again from the start.
+
+## Alerts and a daily spending cap
+
+The **Alerts and spending cap** card on the Usage page:
+
+- **Alert me when a plan limit passes** a level (80% by default; 50–95%). You get one WhatsApp message
+  and phone notification per 5-hour or weekly window when it passes that level, and one more if it runs
+  out. Handoff only knows the limits Claude Code reports with each run it starts, so the alert comes with
+  the first Handoff run (or Check now) past the level.
+- **Daily spending cap ($)**: off unless you set one. Today's estimated cost (the same API-price
+  estimate as above, for all Claude Code use on the computer) is counted every two minutes and after
+  each Handoff turn. At the cap you get one alert, and Handoff stops starting or continuing its own runs
+  (new prompts, chained prompts and scheduled prompts) until midnight or until you raise or clear the
+  cap. Sessions open in Claude Desktop or a terminal keep going: they aren't Handoff's to stop.
+  Answering a question Claude is already waiting on still works.
+
+The settings are kept in `data/guard.json`.
+
+## How full a chat's context is
+
+Under each chat's header a small meter shows how much of Claude's context window the chat uses
+("Context 43%"): the size of the last reply's input plus what it wrote, against the model's window.
+Handoff learns each model's real window from Claude Code at the end of the turns it runs (kept in
+`data/context-windows.json`); until then it assumes 200k, or 1M once a chat is past 200k.
+
+Tap the meter for the details and **Compact now**, which sends `/compact` (with an optional note on
+what to keep) so Claude replaces the conversation so far with a summary. It works for Handoff's own
+sessions and for chats not running anywhere. A chat open in Claude Desktop or a terminal can't take
+slash commands from outside, so there it tells you to type `/compact` on the laptop. Claude Code also
+compacts by itself when the context is nearly full.
