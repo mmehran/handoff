@@ -17,6 +17,7 @@ import { json, sse, readJson, clientIp, delay, BODY_WITH_PHOTOS, BODY_WITH_FILES
 import { mentionedPorts } from './preview.js';
 import { SessionMeta, Shares, toMarkdown } from './organise.js';
 import { answerBody } from './notify.js';
+import { who } from './team.js';
 
 const PUBLIC = path.join(ROOT, 'public');
 const COOKIE = 'handoff_sid';
@@ -103,6 +104,17 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
   route('POST', /^\/api\/login$/, async (req, res, ctx) => {
     if (limiter.blocked(ctx.ip)) { audit(ctx.ip, 'login_blocked'); return json(res, 429, { error: 'Too many attempts. Try again later.' }); }
     const body = await readJson(req);
+    // a teammate: their name and their own password (team.js); no 2FA, and only what their role allows
+    if (String(body.name || '').trim()) {
+      const p = core.team.login(body.name, body.password);
+      if (!p) { limiter.fail(ctx.ip); audit(ctx.ip, 'login_failed', { by: String(body.name).slice(0, 40) }); await delay(400 + Math.random() * 400); return json(res, 401, { error: 'Invalid name or password' }); }
+      limiter.success(ctx.ip);
+      const remember = body.remember === true && cfg.rememberDays > 0;
+      const token = sessions.create(ctx.ip, req.headers['user-agent'], { remember, user: { id: p.id, name: p.name, version: p.version || 0 } });
+      audit(ctx.ip, 'login_ok', { by: p.name, role: p.role, ua: String(req.headers['user-agent'] || '').slice(0, 120) });
+      res.setHeader('Set-Cookie', `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Strict; Path=/${remember ? `; Max-Age=${Math.round(cfg.rememberDays * 86400)}` : ''}`);
+      return json(res, 200, { ok: true });
+    }
     // always do the (slow) scrypt check so timing doesn't reveal which factor failed
     const pwOk = verifyPassword(String(body.password || ''), cfg.passwordHash);
     const totpOk = !cfg.totpEnabled || verifyTotp(cfg.totpSecret, String(body.code || '').trim());
@@ -211,7 +223,72 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
   const filesHash = pageFiles.digest('hex');
   const pageVersion = () => crypto.createHash('sha256').update(filesHash + JSON.stringify(pageSettings())).digest('hex').slice(0, 16);
 
-  route('GET', /^\/api\/me$/, (req, res) => json(res, 200, { ok: true, ...pageSettings(), logins: sessions.list().length, version: pageVersion(), whatsapp: notifier.linkState() }));
+  route('GET', /^\/api\/me$/, (req, res, ctx) => json(res, 200, ctx.user
+    ? { ok: true, ...pageSettings(), files: pageSettings().files && core.team.view().files, git: false, preview: false, api: false, push: false, user: ctx.user, version: pageVersion() }
+    : { ok: true, ...pageSettings(), logins: sessions.list().length, team: core.team.view().people.length, version: pageVersion(), whatsapp: notifier.linkState() }));
+
+  // ---------- teammates (team.js): the owner's People page, and invite links ----------
+  route('GET', /^\/api\/team$/, (req, res) => json(res, 200, core.team.view()));
+  route('POST', /^\/api\/team\/invite$/, async (req, res, ctx) => {
+    const b = await readJson(req);
+    reauth(b, ctx.ip); // hands out access: asks for the 2FA code (or password) again
+    const r = core.team.invite({ id: b.id, name: b.name, role: b.role });
+    if (b.id) sessions.destroyUser(b.id);
+    audit(ctx.ip, 'team_invite', { person: r.person.name, role: r.person.role, again: !!b.id || undefined });
+    json(res, 200, { person: r.person, link: `${cfg.publicHostname ? `https://${cfg.publicHostname}` : ''}/#/join?t=${r.token}` });
+  });
+  route('POST', /^\/api\/team\/files$/, async (req, res, ctx) => {
+    const b = await readJson(req);
+    audit(ctx.ip, 'team_files', { on: !!b.on });
+    json(res, 200, core.team.setFiles(!!b.on));
+  });
+  route('POST', /^\/api\/team\/([0-9a-f]{12})$/, async (req, res, ctx, m) => {
+    const b = await readJson(req);
+    const p = core.team.setRole(m[1], b.role);
+    audit(ctx.ip, 'team_role', { person: p.name, role: p.role });
+    json(res, 200, p);
+  });
+  route('DELETE', /^\/api\/team\/([0-9a-f]{12})$/, (req, res, ctx, m) => {
+    const name = core.team.get(m[1])?.name;
+    const r = core.team.remove(m[1]);
+    const ended = sessions.destroyUser(m[1]);
+    audit(ctx.ip, 'team_remove', { person: name, endedSignIns: ended || undefined });
+    json(res, 200, r);
+  });
+  // what one person did, newest first (from the audit log)
+  route('GET', /^\/api\/team\/([0-9a-f]{12})\/activity$/, async (req, res, ctx, m) => {
+    const p = core.team.get(m[1]);
+    if (!p) throw httpErr(404, 'no such person');
+    const out = [], log = path.join(DATA_DIR, 'audit.log'), needle = JSON.stringify(p.name);
+    for (const f of [log, log + '.1']) {
+      let text = '';
+      try { text = await fsp.readFile(f, 'utf8'); } catch { continue; }
+      const lines = text.split('\n');
+      for (let i = lines.length - 1; i >= 0 && out.length < 100; i--) {
+        if (!lines[i].includes(needle)) continue;
+        let e; try { e = JSON.parse(lines[i]); } catch { continue; }
+        if (e.by === p.name) out.push({ t: e.t, action: e.action, sessionId: e.sessionId, id: e.id, allow: e.allow, ip: e.ip });
+      }
+      if (out.length >= 100) break;
+    }
+    json(res, 200, { entries: out });
+  });
+  // an invite link: who it's for (before signing in), and setting a password with it
+  route('GET', /^\/api\/team\/join$/, (req, res, ctx) => {
+    const p = core.team.byInvite(ctx.url.searchParams.get('t'));
+    if (!p) return json(res, 410, { error: 'This invite link has expired or was already used. Ask for a new one.' });
+    json(res, 200, { name: p.name, role: p.role });
+  }, { public: true });
+  route('POST', /^\/api\/team\/join$/, async (req, res, ctx) => {
+    if (limiter.blocked(ctx.ip)) return json(res, 429, { error: 'Too many attempts. Try again later.' });
+    const b = await readJson(req);
+    let p;
+    try { p = core.team.join(String(b.token || ''), b.password); } catch (e) { if (e.status === 410) limiter.fail(ctx.ip); throw e; }
+    const token = sessions.create(ctx.ip, req.headers['user-agent'], { user: { id: p.id, name: p.name, version: p.version || 0 } });
+    audit(ctx.ip, 'team_join', { by: p.name, role: p.role });
+    res.setHeader('Set-Cookie', `${COOKIE}=${token}; HttpOnly; Secure; SameSite=Strict; Path=/`);
+    json(res, 200, { ok: true, name: p.name, role: p.role });
+  }, { public: true });
 
   // ---------- browsing (read-only) ----------
   route('GET', /^\/api\/projects$/, async (req, res) => json(res, 200, await store.listProjects()));
@@ -691,8 +768,17 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
       if (r.method !== req.method) continue;
       const m = url.pathname.match(r.pattern);
       if (!m) continue;
-      if (!r.public && !sessions.check(token)) return json(res, 401, { error: 'unauthorized' });
+      const s = r.public ? null : sessions.check(token);
+      if (!r.public && !s) return json(res, 401, { error: 'unauthorized' });
       res.setHeader('Cache-Control', 'no-store');
+      // a teammate: as they are now (removed or re-invited: signed out), and only what their role allows
+      if (s?.user) {
+        const p = core.team.current(s.user);
+        if (!p) { sessions.destroy(token); return json(res, 401, { error: 'unauthorized' }); }
+        if (!core.team.allows(p, req.method, url.pathname)) return json(res, 403, { error: p.role === 'viewer' ? 'You can look, but only the owner can do that.' : 'Only the owner can do that.' });
+        ctx.user = { id: p.id, name: p.name, role: p.role };
+        return await who.run(ctx.user, () => r.handler(req, res, ctx, m));
+      }
       return await r.handler(req, res, ctx, m);
     }
     json(res, 404, { error: 'not found' });

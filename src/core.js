@@ -21,6 +21,7 @@ import { Usage, Limits } from './usage.js';
 import { Guard } from './guard.js';
 import { ContextWindows } from './context.js';
 import { Schedules } from './schedules.js';
+import { Team, who } from './team.js';
 import { PromptQueue } from './queue.js';
 import { Laptop } from './laptop.js';
 
@@ -38,6 +39,8 @@ export function createCore(cfg, { claudePath, log = console.log } = {}) {
   let auditWrites = 0;
   const audit = (ip, action, { text, ...detail } = {}) => {
     if (text !== undefined && cfg.auditText) detail.text = text;
+    const by = who.getStore(); // a teammate's request (team.js): say who
+    if (by && !detail.by) detail.by = by.name;
     if (auditWrites++ % 200 === 0) rotate(auditFile); // past 5 MB: audit.log.1, so it can't grow forever
     fs.appendFile(auditFile, JSON.stringify({ t: new Date().toISOString(), ip, action, ...detail }) + '\n', () => {});
   };
@@ -147,6 +150,7 @@ export function createCore(cfg, { claudePath, log = console.log } = {}) {
   runner.on('rate_limit', info => { limits.update(info); guard.onLimits(); });
   runner.gate = () => guard.blocked();
   // scheduled prompts ("every morning at 9: run the tests"), the reply sent to WhatsApp and phones
+  const team = new Team({ dataDir: DATA_DIR });
   const schedules = new Schedules({ dataDir: DATA_DIR, runner, store, notifier, log, tickEvery: cfg.web ? 30e3 : 0 });
   let costSoon = null; // a turn of ours finished: count today's cost again shortly (it may have crossed the cap)
   runner.on('result', () => { clearTimeout(costSoon); costSoon = setTimeout(() => guard.refreshCost().catch(() => {}), 5e3); costSoon.unref?.(); });
@@ -155,5 +159,5 @@ export function createCore(cfg, { claudePath, log = console.log } = {}) {
   usageTimer?.unref?.();
 
   const stop = () => { clearTimeout(searchTimer); clearTimeout(usageTimer); clearTimeout(costSoon); guard.stop(); schedules.stop(); queue.stop(); laptop.stop(); runner.shutdown(); notifier.stop(); keys.flush(); };
-  return { cfg, store, runner, push, notifier, events, audit, answerQuestion, files, activity, folderPicker, search, keys, usage, limits, guard, contextWindows, schedules, queue, laptop, stop, log };
+  return { cfg, store, runner, push, notifier, events, audit, answerQuestion, files, activity, folderPicker, search, keys, usage, limits, guard, contextWindows, schedules, team, queue, laptop, stop, log };
 }

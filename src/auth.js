@@ -97,10 +97,11 @@ export class SessionStore {
     try { fs.writeFileSync(SESS_FILE, JSON.stringify(Object.fromEntries(this.map)), { mode: 0o600 }); } catch { /* ignore */ }
   }
   // remember: "Remember me" was ticked, so the login lasts rememberDays instead of the idle/max limits
-  create(ip, ua, { remember = false } = {}) {
+  // user: a teammate's { id, name, role, version } (none: the owner)
+  create(ip, ua, { remember = false, user = null } = {}) {
     const token = crypto.randomBytes(32).toString('base64url');
     const now = Date.now();
-    this.map.set(sha(token), { created: now, lastSeen: now, ip, ua: String(ua || '').slice(0, 200), ...(remember ? { remember: true } : {}) });
+    this.map.set(sha(token), { created: now, lastSeen: now, ip, ua: String(ua || '').slice(0, 200), ...(remember ? { remember: true } : {}), ...(user ? { user } : {}) });
     this.persist();
     return token;
   }
@@ -120,6 +121,7 @@ export class SessionStore {
   }
   destroy(token) { if (token && this.map.delete(sha(token))) this.persist(); }
   destroyAll() { this.map.clear(); this.persist(); }
+  destroyUser(id) { let n = 0; for (const [k, s] of this.map) if (s.user?.id === id) { this.map.delete(k); n++; } if (n) this.persist(); return n; }
   list() { return [...this.map.values()]; }
   prune() {
     for (const [k, s] of this.map) if (this.expired(s)) this.map.delete(k);

@@ -607,3 +607,47 @@ test('shared files: saved in the project\'s .handoff-uploads and named in the me
   assert.equal((await req('POST', '/api/sessions/new', { cwd: work, text: 'x', files: [{ name: 'a.txt', data: '' }] })).status, 400);
   await req('POST', `/api/sessions/${r.json.sessionId}/stop`, {});
 });
+
+test('teammates: an invite link, a viewer who can only look, an approver who can also approve, removal', async () => {
+  _resetTotpReplay();
+  assert.equal((await req('POST', '/api/team/invite', { name: 'Sara', role: 'viewer', code: '000000' })).status, 401, 'asks for the 2FA code again');
+  _resetTotpReplay();
+  const inv = await req('POST', '/api/team/invite', { name: 'Sara', role: 'viewer', code: totpAt(secret, Math.floor(Date.now() / 30000)) });
+  assert.equal(inv.status, 200, JSON.stringify(inv.json));
+  const t = new URL(inv.json.link, base).hash.split('t=')[1];
+  const anon = { Cookie: '' };
+  assert.deepEqual((await req('GET', `/api/team/join?t=${t}`, null, anon)).json, { name: 'Sara', role: 'viewer' });
+  assert.equal((await req('POST', '/api/team/join', { token: t, password: 'short' }, anon)).status, 400);
+  const joined = await req('POST', '/api/team/join', { token: t, password: 'sara-password-1' }, anon);
+  assert.equal(joined.status, 200);
+  assert.equal((await req('POST', '/api/team/join', { token: t, password: 'sara-password-1' }, anon)).status, 410, 'the link works once');
+  // signs in with name + password
+  assert.equal((await req('POST', '/api/login', { name: 'Sara', password: 'wrong-password' }, anon)).status, 401);
+  const login = await req('POST', '/api/login', { name: 'sara', password: 'sara-password-1' }, anon);
+  assert.equal(login.status, 200);
+  const sara = { Cookie: login.headers.get('set-cookie').split(';')[0] };
+  const me = await req('GET', '/api/me', null, sara);
+  assert.equal(me.json.user.role, 'viewer');
+  assert.equal(me.json.whatsapp, undefined);
+  for (const u of ['/api/live', '/api/projects', '/api/options']) assert.equal((await req('GET', u, null, sara)).status, 200, u);
+  for (const [m, u, b] of [['POST', '/api/sessions/new', { cwd: work, text: 'x' }], ['GET', '/api/team'], ['GET', '/api/keys'], ['GET', '/api/usage'], ['GET', '/api/folders'],
+    ['GET', `/api/sessions/${desktopId}/files`], ['POST', '/api/permissions/abcdef1234', { allow: true }], ['POST', '/api/logout-all', {}], ['POST', '/api/schedules', {}]]) {
+    assert.equal((await req(m, u, b, sara)).status, 403, `${m} ${u}`);
+  }
+  // approver: approvals and answers get through (this one isn't pending: 404, not 403)
+  const sid = (await req('GET', '/api/team')).json.people.find(p => p.name === 'Sara').id;
+  assert.equal((await req('POST', `/api/team/${sid}`, { role: 'approver' })).status, 200);
+  assert.equal((await req('POST', '/api/permissions/abcdef1234', { allow: true }, sara)).status, 404);
+  assert.equal((await req('POST', '/api/sessions/new', { cwd: work, text: 'x' }, sara)).status, 403);
+  // files only when the owner allows it
+  assert.equal((await req('POST', '/api/team/files', { on: true })).status, 200);
+  assert.notEqual((await req('GET', `/api/sessions/${desktopId}/files`, null, sara)).status, 403);
+  await req('POST', '/api/team/files', { on: false });
+  // the audit log says who
+  const lines = fs.readFileSync(path.join(tmp, 'data', 'audit.log'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.ok(lines.some(l => l.action === 'permission' && l.by === 'Sara'));
+  assert.ok((await req('GET', `/api/team/${sid}/activity`)).json.entries.some(e => e.action === 'login_ok'));
+  // removed: signed out at once
+  assert.equal((await req('DELETE', `/api/team/${sid}`)).status, 200);
+  assert.equal((await req('GET', '/api/live', null, sara)).status, 401);
+});

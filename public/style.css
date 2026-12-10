@@ -658,3 +658,10 @@ button.card.keep.on { border-color: var(--accent); background: var(--accent-soft
 .sched-when .day { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-weight: 600; cursor: pointer; }
 .sched-when .day.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .ctx-sheet textarea { min-height: 84px; resize: vertical; }
+
+/* teammates: they can look (and approvers approve); the owner's controls are hidden (the server refuses them anyway) */
+body.teammate .composer, body.teammate .side-new, body.teammate a[href="#/new"], body.teammate .owner-only { display: none !important; }
+body.role-viewer .perm button, body.role-viewer .qcard button { display: none !important; }
+.login .link { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 4px 0; text-decoration: underline; }
+.card.person { display: flex; flex-direction: column; gap: 6px; }
+.card.person select { width: auto; }

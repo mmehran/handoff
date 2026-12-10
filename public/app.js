@@ -355,6 +355,13 @@ function openSheet(title, ...body) {
 }
 
 $('#menu').addEventListener('click', () => {
+  if (state.me?.user) {
+    const close = openSheet('Menu',
+      h('div', { class: 'small muted' }, `Signed in as ${state.me.user.name} (${state.me.user.role === 'approver' ? 'can look and approve' : 'can look'}).`),
+      h('div', { class: 'row menu-theme' }, h('span', { class: 'grow' }, 'Theme'), themePicker()),
+      h('div', { class: 'list menu' }, h('button', { class: 'btn', onclick: async () => { close(); await api('POST', '/api/logout'); location.reload(); } }, '↪ Sign out')));
+    return;
+  }
   const close = openSheet('Menu',
     h('div', { class: 'row menu-theme' }, h('span', { class: 'grow' }, 'Theme'), themePicker()),
     soundSwitch(),
@@ -372,6 +379,7 @@ $('#menu').addEventListener('click', () => {
       h('button', { class: 'btn', onclick: () => { close(); location.hash = '#/schedules'; } }, '⏰ Scheduled prompts'),
       h('button', { class: 'btn', onclick: () => { close(); showLaptop(); } }, '💻 Laptop: battery and keep awake…'),
       h('button', { class: 'btn', onclick: () => { close(); showApiSettings(); } }, '🔑 API access…'),
+      h('button', { class: 'btn', onclick: () => { close(); showPeople(); } }, '👥 People (teammates)…'),
       h('button', { class: 'btn', onclick: async () => { await api('POST', '/api/logout'); location.reload(); } }, '↪ Sign out'),
       h('button', { class: 'btn danger', onclick: () => { close(); signOutEverywhere(); } }, '⏻ Sign out all devices')));
 });
@@ -1000,14 +1008,20 @@ function showLogin() {
   const remember = h('input', { type: 'checkbox', id: 'remember', checked: store.get('remember', false) });
   const rememberRow = h('label', { for: 'remember', class: 'small muted row', hidden: true }, remember, h('span', { class: 'remember-text' }, 'Remember me'));
   const btn = h('button', { class: 'btn primary', type: 'submit' }, 'Sign in');
+  // a teammate signs in with their name and their own password (no 2FA)
+  const name = h('input', { type: 'text', placeholder: 'Your name', autocomplete: 'username', hidden: !store.get('teammate', false) });
+  const asTeam = h('button', { class: 'link small', type: 'button' });
+  const syncTeam = () => { const t = !name.hidden; code.hidden = t; asTeam.textContent = t ? 'Sign in as the owner' : 'Sign in as a teammate'; };
+  asTeam.addEventListener('click', () => { name.hidden = !name.hidden; syncTeam(); (name.hidden ? pw : name).focus(); });
+  syncTeam();
   const form = h('form', { class: 'login', onsubmit: async e => {
     e.preventDefault(); btn.disabled = true; err.textContent = '';
     const keep = !rememberRow.hidden && remember.checked;
-    try { await api('POST', '/api/login', { password: pw.value, code: code.value, remember: keep }); store.set('remember', keep); await boot(); }
+    try { await api('POST', '/api/login', name.hidden ? { password: pw.value, code: code.value, remember: keep } : { name: name.value, password: pw.value, remember: keep }); store.set('remember', keep); store.set('teammate', !name.hidden); await boot(); }
     catch (x) { err.textContent = x.message; btn.disabled = false; }
-  } }, h('h1', {}, 'Handoff'), h('div', { class: 'muted small' }, 'Remote control for Claude Code on your laptop'), pw, code, rememberRow, btn, err);
+  } }, h('h1', {}, 'Handoff'), h('div', { class: 'muted small' }, 'Remote control for Claude Code on your laptop'), name, pw, code, rememberRow, btn, asTeam, err);
   view.replaceChildren(form);
-  pw.focus();
+  (name.hidden ? pw : name).focus();
   // the option only shows when the server allows it (HANDOFF_REMEMBER_DAYS > 0)
   fetch('/api/login-options').then(r => r.json()).then(o => {
     if (!o.rememberDays) return;
@@ -1353,7 +1367,7 @@ async function homeView() {
   const pinnedBox = h('div', {});
   // the laptop at a glance: battery and whether it's kept awake; opens the Laptop sheet
   const laptopChip = h('button', { class: 'btn sm laptop-chip', hidden: true, title: 'Battery and keep awake', onclick: () => showLaptop() });
-  api('GET', '/api/laptop').then(s => {
+  if (!state.me?.user) api('GET', '/api/laptop').then(s => {
     laptopChip.textContent = `💻 ${s.battery ? batteryLine(s.battery).split(' · ').slice(0, 2).join(' · ') : 'Laptop'}${s.keepAwake.active ? ' · kept awake' : ''}`;
     laptopChip.hidden = false;
   }).catch(() => {});
@@ -1406,7 +1420,7 @@ async function projectView(key) {
   const list = h('div', { class: 'list' }, h('div', { class: 'muted small' }, 'Loading…'));
   // WhatsApp alerts can be muted per project (kept on the server)
   let muted = false;
-  const muteBtn = alertsOn() && p.cwd ? h('button', { class: 'btn', onclick: async () => {
+  const muteBtn = alertsOn() && p.cwd && !state.me?.user ? h('button', { class: 'btn', onclick: async () => {
     try {
       await api('POST', '/api/notify/mute', { cwd: p.cwd, muted: !muted });
       muted = !muted; label();
@@ -1473,6 +1487,7 @@ function questionCard(sessionId, e, onAnswered) {
 // options to choose (one, or several when Claude allows it), "Something else" to type an answer,
 // and Back / Next / Submit. Closing it (×, Esc, tapping outside) keeps the question open.
 function questionPopup(sessionId, q, { onAnswered } = {}) {
+  if (state.me?.user?.role === 'viewer') return null; // can look, can't answer
   if (state.qPopup?.toolUseId === q.toolUseId) return state.qPopup;
   state.qPopup?.close();
   const qs = q.questions;
@@ -2354,8 +2369,8 @@ async function sessionView(id, params = new URLSearchParams()) {
 
   const status = h('span', { class: 'chip' });
   const settings = h('div', { class: 'settings' });
-  const stopBtn = h('button', { class: 'btn sm danger', hidden: true, title: 'End this run', onclick: async () => { await api('POST', `/api/sessions/${id}/stop`); toast('Stopped'); } }, 'Stop');
-  const intBtn = h('button', { class: 'btn sm', hidden: true, title: 'Stop what Claude is doing now; the session stays open', onclick: async () => { await api('POST', `/api/sessions/${id}/interrupt`); toast('Interrupt sent'); } }, 'Interrupt');
+  const stopBtn = h('button', { class: 'btn sm danger owner-only', hidden: true, title: 'End this run', onclick: async () => { await api('POST', `/api/sessions/${id}/stop`); toast('Stopped'); } }, 'Stop');
+  const intBtn = h('button', { class: 'btn sm owner-only', hidden: true, title: 'Stop what Claude is doing now; the session stays open', onclick: async () => { await api('POST', `/api/sessions/${id}/interrupt`); toast('Interrupt sent'); } }, 'Interrupt');
   // search inside this chat (the whole transcript, not only what's loaded)
   const findBox = h('input', { type: 'search', class: 'find', placeholder: 'Search this chat…', 'aria-label': 'Search this chat' });
   const findList = h('div', { class: 'list' });
@@ -2381,7 +2396,7 @@ async function sessionView(id, params = new URLSearchParams()) {
   const findBtn = state.me.search ? h('button', { class: 'icon', title: 'Search this chat', 'aria-label': 'Search this chat', onclick: () => { if (chat.hidden) location.hash = `#/s/${id}`; if (findPanel.hidden) { openFind(); scrollTo(0, 0); } else findPanel.hidden = true; } }, '🔍') : null;
   // alerts for this chat only (WhatsApp and phone notifications)
   let chatMuted = false;
-  const muteBtn = alertsOn() ? h('button', { class: 'icon', onclick: async () => {
+  const muteBtn = alertsOn() && !state.me?.user ? h('button', { class: 'icon', onclick: async () => {
     try { await api('POST', '/api/notify/mute-session', { sessionId: id, muted: !chatMuted }); chatMuted = !chatMuted; muteLabel(); toast(chatMuted ? 'Alerts muted for this chat' : 'Alerts are on again for this chat'); }
     catch (x) { toast(x.message); }
   } }) : null;
@@ -2468,7 +2483,7 @@ async function sessionView(id, params = new URLSearchParams()) {
   const activitySoon = () => { clearTimeout(actTimer); actTimer = setTimeout(loadActivity, 700); };
   state.cleanup.push(() => clearTimeout(actTimer));
   // everything else this chat can do: preview its app, rename, pin, tag, archive, export, share
-  const moreBtn = h('button', { class: 'icon', title: 'More', 'aria-label': 'More actions for this chat', onclick: () => sessionActions(id, info, t => { info.title = t; setTop(t || 'Session', info.projectKey ? `#/p/${encodeURIComponent(info.projectKey)}` : '#/'); }) }, '⋯');
+  const moreBtn = h('button', { class: 'icon owner-only', title: 'More', 'aria-label': 'More actions for this chat', onclick: () => sessionActions(id, info, t => { info.title = t; setTop(t || 'Session', info.projectKey ? `#/p/${encodeURIComponent(info.projectKey)}` : '#/'); }) }, '⋯');
   // pinned under the top bar, so status, actions and tabs stay in reach however far the chat scrolls
   const head = h('div', { class: 'session-head' },
     h('div', { class: 'session-bar' }, status, apiChip(info.via), h('div', { class: 'cwd mono', title: info.cwd || '' }, h('span', { dir: 'ltr' }, info.cwd || '')), findBtn, muteBtn, moreBtn, intBtn, stopBtn),
@@ -3177,6 +3192,96 @@ async function editSchedule(s, refresh) {
   (s ? save : prompt).focus();
 }
 
+
+// ---------- teammates ----------
+// An invite link (#/join?t=…): who it's for, and a password to pick. Then they're signed in.
+async function joinView(token) {
+  setTop('Handoff');
+  const err = h('div', { class: 'err' });
+  let info;
+  try { const r = await fetch(`/api/team/join?t=${encodeURIComponent(token)}`); info = await r.json(); if (!r.ok) throw new Error(info.error); }
+  catch (x) { return view.replaceChildren(h('div', { class: 'login' }, h('h1', {}, 'Handoff'), h('div', { class: 'err' }, x.message || 'This invite link does not work.'))); }
+  const pw = h('input', { type: 'password', placeholder: 'Pick a password (10+ characters)', autocomplete: 'new-password', required: true, minlength: '10' });
+  const pw2 = h('input', { type: 'password', placeholder: 'The same password again', autocomplete: 'new-password', required: true });
+  const btn = h('button', { class: 'btn primary', type: 'submit' }, 'Join');
+  view.replaceChildren(h('form', { class: 'login', onsubmit: async e => {
+    e.preventDefault(); err.textContent = '';
+    if (pw.value !== pw2.value) return (err.textContent = "The two passwords don't match.");
+    btn.disabled = true;
+    try {
+      await api('POST', '/api/team/join', { token, password: pw.value });
+      store.set('teammate', true);
+      history.replaceState(null, '', '/#/');
+      await boot();
+    } catch (x) { err.textContent = x.message; btn.disabled = false; }
+  } }, h('h1', {}, 'Join Handoff'),
+    h('div', { class: 'muted small' }, `Hi ${info.name}. You've been invited to ${info.role === 'approver' ? 'see the Claude sessions on this computer and approve what Claude asks to do' : 'see the Claude sessions on this computer'}. Next time, sign in with your name (${info.name}) and this password.`),
+    pw, pw2, btn, err));
+  pw.focus();
+}
+
+// The owner's People sheet: who has access, their role, what they did; invite, change, remove.
+async function showPeople() {
+  const box = h('div', { class: 'list' }, h('div', { class: 'muted small' }, 'Loading…'));
+  const filesBox = h('input', { type: 'checkbox' });
+  const close = openSheet('People',
+    h('div', { class: 'small muted' }, 'Invite someone to look at your Claude sessions (viewer), or to look and approve tools and answer Claude\'s questions (approver). Only you can start or steer Claude, change settings, or see this list. What each person does is in the audit log under their name.'),
+    box,
+    h('label', { class: 'row' }, filesBox, 'Teammates can see project files and changes'),
+    h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { class: 'btn primary', onclick: () => invite() }, '＋ Invite someone')));
+  filesBox.addEventListener('change', async () => { try { await api('POST', '/api/team/files', { on: filesBox.checked }); } catch (x) { toast(x.message); filesBox.checked = !filesBox.checked; } });
+  const askCode = async label => {
+    const v = prompt(state.me.totp ? `${label}: enter your 6-digit 2FA code` : `${label}: enter your Handoff password`);
+    return v == null ? null : state.me.totp ? { code: v.trim() } : { password: v };
+  };
+  const showLink = (p, link) => openSheet(`Invite link for ${p.name}`,
+    h('div', { class: 'small' }, 'Send this link to them yourself (it is shown only now). It works once, for 7 days; they pick their own password with it.'),
+    h('input', { type: 'text', readonly: true, value: link, onclick: e => e.target.select() }),
+    h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { class: 'btn primary', onclick: async () => { try { await navigator.clipboard.writeText(link); toast('Copied'); } catch { toast('Select the link and copy it'); } } }, 'Copy link')));
+  const invite = async () => {
+    const name = prompt('Their name (they sign in with it)');
+    if (!name?.trim()) return;
+    const role = confirm(`Can ${name.trim()} also approve tools and answer Claude's questions?\n\nOK = approver, Cancel = viewer (can only look)`) ? 'approver' : 'viewer';
+    const auth = await askCode('Invite');
+    if (!auth) return;
+    try { const r = await api('POST', '/api/team/invite', { name, role, ...auth }); showLink(r.person, r.link); load(); }
+    catch (x) { toast(x.message, 6000); }
+  };
+  const activity = async p => {
+    const r = await api('GET', `/api/team/${p.id}/activity`).catch(x => ({ entries: [], error: x.message }));
+    openSheet(`What ${p.name} did`, h('div', { class: 'list' }, ...(r.entries.length ? r.entries.map(e => h('div', { class: 'row small' },
+      h('span', { class: 'muted' }, new Date(e.t).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })),
+      h('span', { class: 'grow' }, e.action.replace(/_/g, ' ') + (e.allow === true ? ' (allowed)' : e.allow === false ? ' (denied)' : '')),
+      e.sessionId ? h('a', { href: `#/s/${e.sessionId}` }, 'chat') : null)) : [h('div', { class: 'empty' }, r.error || 'Nothing yet.')])));
+  };
+  const load = async () => {
+    let d;
+    try { d = await api('GET', '/api/team'); } catch (x) { return box.replaceChildren(h('div', { class: 'err' }, x.message)); }
+    filesBox.checked = d.files;
+    box.replaceChildren(...(d.people.length ? d.people.map(p => {
+      const role = h('select', { 'aria-label': `Role for ${p.name}` }, h('option', { value: 'viewer' }, 'Viewer'), h('option', { value: 'approver' }, 'Approver'));
+      role.value = p.role;
+      role.addEventListener('change', async () => { try { await api('POST', `/api/team/${p.id}`, { role: role.value }); toast('Changed'); } catch (x) { toast(x.message); role.value = p.role; } });
+      return h('div', { class: 'card person' },
+        h('div', { class: 'row' }, h('b', { class: 'grow' }, p.name), role),
+        h('div', { class: 's' }, p.joined ? (p.lastSeen ? `Last seen ${ago(Date.parse(p.lastSeen))}` : 'Joined, not seen yet') : p.invitePending ? `Invited; link works until ${new Date(p.inviteExpires).toLocaleDateString()}` : 'Invite link expired'),
+        h('div', { class: 'row' },
+          h('button', { class: 'btn sm', onclick: () => activity(p) }, 'Activity'),
+          h('button', { class: 'btn sm', onclick: async () => {
+            if (!confirm(p.joined ? `Make a new link for ${p.name}? Their password stops working and they are signed out until they use it.` : `Make a new invite link for ${p.name}?`)) return;
+            const auth = await askCode('New link'); if (!auth) return;
+            try { const r = await api('POST', '/api/team/invite', { id: p.id, ...auth }); showLink(r.person, r.link); load(); } catch (x) { toast(x.message, 6000); }
+          } }, p.joined ? 'New link' : 'New invite link'),
+          h('span', { class: 'grow' }),
+          h('button', { class: 'btn sm danger', onclick: async () => {
+            if (!confirm(`Remove ${p.name}? They are signed out at once.`)) return;
+            try { await api('DELETE', `/api/team/${p.id}`); load(); } catch (x) { toast(x.message); }
+          } }, 'Remove')));
+    }) : [h('div', { class: 'empty' }, 'Nobody yet.')]));
+  };
+  load();
+}
+
 // ---------- router ----------
 async function route() {
   if (!state.me) return;
@@ -3207,8 +3312,11 @@ addEventListener('hashchange', route);
 async function boot() {
   // a share link: that one chat, read-only, with no sign-in and nothing else of Handoff
   if (location.pathname.startsWith('/share/')) return shareView(location.pathname.split('/')[2] || '');
+  if (location.hash.startsWith('#/join')) return joinView(new URLSearchParams(location.hash.split('?')[1] || '').get('t') || '');
   try { state.me = await api('GET', '/api/me'); }
   catch { return; }
+  document.body.classList.toggle('teammate', !!state.me.user);
+  document.body.classList.toggle('role-viewer', state.me.user?.role === 'viewer');
   showWhatsApp(state.me.whatsapp);
   if ('serviceWorker' in navigator) pushRegistration().catch(() => {}); // notifications, and "Share → Handoff"
   optionsReady(); // start fetching the model list early
