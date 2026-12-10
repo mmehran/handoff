@@ -107,7 +107,7 @@ function say(text) {
     const half = Math.ceil(text.length / 2);
     for (const piece of [text.slice(0, half), text.slice(half)]) out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: piece } }, session_id: sessionId });
   }
-  out(record({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } }));
+  out(record({ type: 'assistant', message: { role: 'assistant', model: 'claude-fake-1', content: [{ type: 'text', text }], usage: { input_tokens: 20, cache_read_input_tokens: 120000, cache_creation_input_tokens: 3000, output_tokens: 40 } } }));
 }
 
 async function turn(m) {
@@ -125,6 +125,13 @@ async function turn(m) {
   if (/^(slow:\d+:)?limit:/.test(text)) { abort = null; say('You\'ve hit your limit · resets 6pm'); return finish('You\'ve hit your limit · resets 6pm', { isError: true }); }
   if (/^(slow:\d+:)?signout:/.test(text)) { abort = null; return finish('Not logged in · Please run /login', { isError: true }); }
 
+  // "/compact [focus]": what Claude Code writes when it compacts
+  if (/^\/compact\b/.test(text)) {
+    out(record({ type: 'system', subtype: 'compact_boundary', compactMetadata: { trigger: 'manual', preTokens: 5000, postTokens: 800 } }));
+    say(`compacted: ${text}`);
+    abort = null;
+    return finish('');
+  }
   if (noTools || /^(slow:\d+:)?plain:/.test(text) || schema) {
     const answer = schema ? JSON.stringify({ answer: `echo: ${text}` }) : `echo: ${text}`;
     say(answer);

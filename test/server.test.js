@@ -563,3 +563,25 @@ test('a question in a Handoff session: shown, alerted, and answered as the tool\
   assert.equal((await req('GET', `/api/sessions/${sid}`)).json.question, null, 'nothing left to answer');
   assert.equal((await req('POST', `/api/sessions/${sid}/answer`, { picks: [1] })).status, 409);
 });
+
+test('compact: a Handoff session gets "/compact"; one open in Claude Desktop is refused with what to do', async () => {
+  // a chat open in Claude Desktop (and not run by Handoff)
+  const deskId = crypto.randomUUID();
+  fs.writeFileSync(path.join(home, 'projects', projKey, deskId + '.jsonl'), JSON.stringify({ type: 'user', uuid: 'd1', timestamp: new Date().toISOString(), cwd: work, message: { role: 'user', content: 'on the laptop' } }) + '\n');
+  fs.writeFileSync(path.join(home, 'sessions', `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: deskId, cwd: work, status: 'idle', entrypoint: 'claude-desktop', messagingSocketPath: inboxPath }));
+  const live = await req('POST', `/api/sessions/${deskId}/compact`, {});
+  assert.equal(live.status, 409);
+  assert.match(live.json.error, /type \/compact there/);
+  fs.rmSync(path.join(home, 'sessions', `${process.pid}.json`));
+
+  const r = await req('POST', '/api/sessions/new', { cwd: work, text: 'plain:hello' });
+  const sid = r.json.sessionId;
+  await sseWait(`/api/sessions/${sid}/stream?from=0`, (e, d) => e === 'msg' && d.kind === 'assistant' && /echo/.test(d.text));
+  await new Promise(res => setTimeout(res, 300));
+  const done = sseWait(`/api/sessions/${sid}/stream?from=0`, (e, d) => e === 'msg' && d.kind === 'assistant' && /compacted:/.test(d.text));
+  const c = await req('POST', `/api/sessions/${sid}/compact`, { focus: 'keep the API\ndesign' });
+  assert.equal(c.status, 200, JSON.stringify(c.json));
+  const msg = await done;
+  assert.match(msg.text, /\/compact keep the API design/);
+  assert.equal((await req('POST', '/api/sessions/00000000-0000-4000-8000-000000000000/compact', {})).status, 404);
+});

@@ -19,6 +19,7 @@ import { needsHttp } from './services.js';
 import { KeyStore } from './apikeys.js';
 import { Usage, Limits } from './usage.js';
 import { Guard } from './guard.js';
+import { ContextWindows } from './context.js';
 import { PromptQueue } from './queue.js';
 import { Laptop } from './laptop.js';
 
@@ -137,6 +138,9 @@ export function createCore(cfg, { claudePath, log = console.log } = {}) {
   // on every run Handoff drives
   const usage = new Usage({ store, dataDir: DATA_DIR, log });
   const limits = new Limits({ dataDir: DATA_DIR });
+  // each model's context window, as Claude Code reports it at the end of our turns
+  const contextWindows = new ContextWindows({ dataDir: DATA_DIR });
+  runner.on('context_window', (model, w) => contextWindows.learn(model, w));
   // limit alerts and the daily spending cap (pauses Handoff's own runs)
   const guard = new Guard({ dataDir: DATA_DIR, usage: cfg.web ? usage : null, limits, notifier, log, checkEvery: cfg.web ? 120e3 : 0 });
   runner.on('rate_limit', info => { limits.update(info); guard.onLimits(); });
@@ -148,5 +152,5 @@ export function createCore(cfg, { claudePath, log = console.log } = {}) {
   usageTimer?.unref?.();
 
   const stop = () => { clearTimeout(searchTimer); clearTimeout(usageTimer); clearTimeout(costSoon); guard.stop(); queue.stop(); laptop.stop(); runner.shutdown(); notifier.stop(); keys.flush(); };
-  return { cfg, store, runner, push, notifier, events, audit, answerQuestion, files, activity, folderPicker, search, keys, usage, limits, guard, queue, laptop, stop, log };
+  return { cfg, store, runner, push, notifier, events, audit, answerQuestion, files, activity, folderPicker, search, keys, usage, limits, guard, contextWindows, queue, laptop, stop, log };
 }

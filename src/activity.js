@@ -102,7 +102,18 @@ export class Activity {
       if (!o.isMeta && c.some(b => b?.type === 'text' && b.text?.trim() && !b.text.trimStart().startsWith('<'))) s.prompts++;
       for (const b of c) if (b?.type === 'tool_result') this.result(s, b, o);
     } else if (o.type === 'assistant' && Array.isArray(c)) {
+      // how full the context is: what the last reply was sent with, plus what it wrote
+      const u = o.message?.usage;
+      if (u && typeof u === 'object' && !o.isApiErrorMessage) {
+        const tokens = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0);
+        if (tokens > 0) s.context = { tokens, model: String(o.message.model || ''), ts, compactedAt: s.context?.compactedAt || 0, before: s.context?.before || 0 };
+      }
       for (const b of c) if (b?.type === 'tool_use') this.use(s, b, ts);
+    } else if (o.type === 'system' && o.subtype === 'compact_boundary') {
+      // compacted: the next reply shows the new size; until then say what it was before
+      const meta = o.compactMetadata || o.compact_metadata || {};
+      const pre = Number(meta.preTokens ?? meta.pre_tokens) || s.context?.tokens || 0;
+      s.context = { tokens: Number(meta.postTokens ?? meta.post_tokens) || 0, model: s.context?.model || '', ts, compactedAt: ts, before: pre };
     }
   }
 
@@ -219,6 +230,7 @@ function summary(s) {
     tools: s.tools, prompts: s.prompts, first: s.first, last: s.last,
     // tools started and not finished yet, newest first (only meaningful while the session is busy;
     // a session that stopped mid-tool leaves some here)
-    running: [...s.open.values()].reverse().slice(0, 10).map(r => ({ ...r }))
+    running: [...s.open.values()].reverse().slice(0, 10).map(r => ({ ...r })),
+    context: s.context ? { ...s.context } : null
   };
 }

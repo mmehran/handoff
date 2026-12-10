@@ -2418,7 +2418,51 @@ async function sessionView(id, params = new URLSearchParams()) {
   // to-do list, plan and the rest of the overview come from the whole transcript on the server
   let actTimer = null;
   const loadActivity = async () => {
-    try { activity = await api('GET', `/api/sessions/${id}/activity`); renderTodos(activity.todos); if (!working.hidden) workText(); window.dispatchEvent(new Event('handoff-activity')); } catch { /* next change tries again */ }
+    try { activity = await api('GET', `/api/sessions/${id}/activity`); renderTodos(activity.todos); renderCtx(); if (!working.hidden) workText(); window.dispatchEvent(new Event('handoff-activity')); } catch { /* next change tries again */ }
+  };
+  // How full this chat's context is ("memory"): the last reply's size against the model's window.
+  // Tap for details and a Compact button.
+  const ctxMeter = h('button', { class: 'ctx-meter', type: 'button', hidden: true, onclick: () => showContext() });
+  const kTok = n => n >= 1e6 ? `${(n / 1e6).toFixed(n % 1e6 ? 1 : 0)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
+  const renderCtx = () => {
+    const c = activity.context;
+    ctxMeter.hidden = !c || !c.window;
+    if (ctxMeter.hidden) return;
+    const pct = c.pct ?? 0;
+    const bar = h('span', { class: 'ctx-bar' }, h('span', {}));
+    bar.firstChild.style.width = Math.max(2, pct) + '%';
+    ctxMeter.className = 'ctx-meter' + (pct >= 85 ? ' full' : pct >= 65 ? ' warn' : '');
+    ctxMeter.title = `Context: ${kTok(c.tokens)} of ${kTok(c.window)} tokens`;
+    ctxMeter.setAttribute('aria-label', `Context ${pct}% full. Tap for details`);
+    ctxMeter.replaceChildren(h('span', { class: 'ctx-label' }, c.tokens ? `Context ${pct}%` : 'Compacted'), bar);
+  };
+  const showContext = () => {
+    const c = activity.context || {};
+    const run = state.runs.get(id) || info.run;
+    const live = !run && info.live;
+    const busy = run ? !['idle', 'exited'].includes(run.status) : false;
+    const focus = h('input', { type: 'text', placeholder: 'Optional: what to keep (e.g. "the API design and open bugs")' });
+    const go = h('button', { class: 'btn primary', disabled: !!live || busy }, 'Compact now');
+    go.addEventListener('click', async () => {
+      go.disabled = true; go.textContent = 'Compacting…';
+      try { await api('POST', `/api/sessions/${id}/compact`, { focus: focus.value }); close(); toast('Compacting: Claude is summarising the chat so far.', 5000); activitySoon(); }
+      catch (x) { toast(x.message, 7000); go.disabled = false; go.textContent = 'Compact now'; }
+    });
+    const bar = h('div', { class: 'limit-bar' }, h('span', {}));
+    bar.firstChild.style.width = Math.min(100, c.pct || 0) + '%';
+    bar.classList.toggle('warn', (c.pct || 0) >= 65); bar.classList.toggle('full', (c.pct || 0) >= 85);
+    const close = openSheet('Context (memory)',
+      h('div', { class: 'row' }, h('b', { class: 'grow' }, c.tokens ? `${kTok(c.tokens)} of ${kTok(c.window)} tokens` : 'Just compacted'), h('b', {}, `${c.pct || 0}%`)),
+      bar,
+      h('div', { class: 'small muted' }, [
+        c.model ? `Model: ${c.model}.` : '',
+        c.known ? 'Window size reported by Claude Code.' : 'Window size assumed (200k, or 1M once a chat is past 200k); Handoff learns the real one from the next turn it runs.',
+        c.compactedAt ? `Last compacted ${ago(c.compactedAt)}${c.before ? ` (from ${kTok(c.before)})` : ''}.` : ''].filter(Boolean).join(' ')),
+      h('div', { class: 'small' }, 'Compacting replaces the conversation so far with a summary, so Claude has room again. Claude Code also does it by itself when the context is nearly full.'),
+      live ? h('div', { class: 'notice' }, `This chat is open in ${live.entrypoint === 'claude-desktop' ? 'Claude Desktop' : 'a terminal'}: type /compact there. Claude Code doesn't take slash commands sent from outside.`) : null,
+      busy ? h('div', { class: 'notice' }, 'Claude is working: compact when it has finished.') : null,
+      live ? null : focus,
+      h('div', { class: 'row' }, h('span', { class: 'grow' }), go));
   };
   const activitySoon = () => { clearTimeout(actTimer); actTimer = setTimeout(loadActivity, 700); };
   state.cleanup.push(() => clearTimeout(actTimer));
@@ -2427,7 +2471,7 @@ async function sessionView(id, params = new URLSearchParams()) {
   // pinned under the top bar, so status, actions and tabs stay in reach however far the chat scrolls
   const head = h('div', { class: 'session-head' },
     h('div', { class: 'session-bar' }, status, apiChip(info.via), h('div', { class: 'cwd mono', title: info.cwd || '' }, h('span', { dir: 'ltr' }, info.cwd || '')), findBtn, muteBtn, moreBtn, intBtn, stopBtn),
-    settings, todoBox);
+    h('div', { class: 'row head-line' }, settings, ctxMeter), todoBox);
   const msgs = h('div', { id: 'msgs' });
   const working = h('div', { class: 'working', hidden: true }, h('span', { class: 'spinner' }), h('span', { class: 'wtext' }, 'Claude is working…'), h('span', { class: 'wtime' }));
   // What Claude is doing right now, with how long it has been at it, like Claude Desktop's

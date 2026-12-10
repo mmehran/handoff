@@ -177,6 +177,7 @@ export class Runner extends EventEmitter {
           let m; try { m = JSON.parse(line); } catch { continue; }
           if (m.type === 'rate_limit_event' && m.rate_limit_info) { info = m.rate_limit_info; this.emit('rate_limit', info); }
           if (m.type === 'result' && m.is_error) error = String(m.result || m.subtype || 'error').slice(0, 300);
+          if (m.type === 'result') for (const [model, u] of Object.entries(m.modelUsage || {})) if (Number(u?.contextWindow) > 0) this.emit('context_window', model, Number(u.contextWindow));
         }
       });
       proc.stderr.on('data', () => {});
@@ -372,6 +373,8 @@ export class Runner extends EventEmitter {
       if (req.subtype === 'can_use_tool') this.askPermission(run, m.request_id, req);
       else this.respond(run, m.request_id, null, `unsupported control request: ${req.subtype}`);
     } else if (m.type === 'result') {
+      // each model's real context window, as Claude Code knows it (for "how full is this chat")
+      for (const [model, u] of Object.entries(m.modelUsage || {})) if (Number(u?.contextWindow) > 0) this.emit('context_window', model, Number(u.contextWindow));
       run.status = 'idle';
       run.lastError = m.is_error ? String(m.result || m.subtype || 'error').slice(0, 500) : null;
       // total_cost_usd is a running total for the process: this turn cost the difference

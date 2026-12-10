@@ -627,3 +627,15 @@ button.card.keep.on { border-color: var(--accent); background: var(--accent-soft
 .guard-row label.row { gap: 8px; align-items: center; min-width: 0; }
 .guard-row select { width: auto; }
 .cap-input { width: 96px; flex: none; }
+
+/* how full a chat's context is */
+.head-line { align-items: center; gap: 10px; flex-wrap: nowrap; min-width: 0; }
+.head-line .settings { flex: 1; min-width: 0; }
+.head-line .settings[hidden] { display: block; visibility: hidden; }
+.ctx-meter { flex: none; display: inline-flex; align-items: center; gap: 7px; margin-left: auto; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 11.5px; font-weight: 600; cursor: pointer; }
+.ctx-meter:hover { border-color: var(--border-strong); color: var(--text); }
+.ctx-bar { width: 44px; height: 4px; border-radius: 4px; background: var(--surface-3); overflow: hidden; }
+.ctx-bar > span { display: block; height: 100%; background: var(--ok); transition: width .4s var(--ease); }
+.ctx-meter.warn .ctx-bar > span { background: var(--warn, #d9a12b); }
+.ctx-meter.full .ctx-bar > span { background: var(--danger, #d9534f); }
+.ctx-meter.full { color: var(--text); }

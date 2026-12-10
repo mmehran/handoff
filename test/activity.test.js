@@ -135,3 +135,28 @@ test('activity: the step list Claude Desktop shows (update_plan), and what is ru
   fs.appendFileSync(file, use('p4', P, { items: [{ content: 'Next task', status: 'in_progress' }], scope: 'continuation' }));
   assert.deepEqual((await activity.of(id)).todos.map(t => t.subject), ['Next task']);
 });
+
+test('activity: how full the context is, and what compacting did; window sizes learned from Claude Code', async () => {
+  const { id, file, activity } = setup();
+  const reply = (input, read, write, out, model = 'claude-opus-5-5') => line({ type: 'assistant', timestamp: at(), message: { model, content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: input, cache_read_input_tokens: read, cache_creation_input_tokens: write, output_tokens: out } } });
+  fs.writeFileSync(file, line({ type: 'user', timestamp: at(), message: { content: 'hi' } }) + reply(10, 150000, 2000, 500));
+  let c = (await activity.of(id)).context;
+  assert.equal(c.tokens, 152510);
+  assert.equal(c.model, 'claude-opus-5-5');
+  // a side-chain (subagent) reply doesn't count
+  fs.appendFileSync(file, line({ type: 'assistant', isSidechain: true, timestamp: at(), message: { model: 'x', usage: { input_tokens: 9e5 }, content: [] } }));
+  assert.equal((await activity.of(id)).context.tokens, 152510);
+  fs.appendFileSync(file, line({ type: 'system', subtype: 'compact_boundary', timestamp: at(), compactMetadata: { trigger: 'manual', preTokens: 152510, postTokens: 18000 } }));
+  c = (await activity.of(id)).context;
+  assert.equal(c.tokens, 18000);
+  assert.equal(c.before, 152510);
+  assert.ok(c.compactedAt > 0);
+
+  const { ContextWindows } = await import('../src/context.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-ctxw-'));
+  const w = new ContextWindows({ dataDir: dir });
+  assert.deepEqual(w.of('claude-opus-5-5', 50000), { window: 200000, known: false, pct: 25 });
+  assert.deepEqual(w.of('claude-opus-5-5', 400000), { window: 1000000, known: false, pct: 40 }, 'past 200k: it must be the long window');
+  w.learn('claude-opus-5-5[1m]', 1000000);
+  assert.deepEqual(new ContextWindows({ dataDir: dir }).of('claude-opus-5-5', 50000), { window: 1000000, known: true, pct: 5 }, 'kept on disk');
+});

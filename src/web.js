@@ -257,7 +257,23 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
   // what the session has been doing: its to-do list, latest plan, changed files, commands, sub-agents
   route('GET', /^\/api\/sessions\/([0-9a-f-]{36})\/activity$/, async (req, res, ctx, m) => {
     const a = await activity.of(m[1]);
+    if (a?.context) a.context = { ...a.context, ...core.contextWindows.of(a.context.model, a.context.tokens) };
     json(res, 200, a || { todos: [], plan: null, files: [], commands: [], commandCount: 0, agents: [], tools: 0, prompts: 0, first: 0, last: 0 });
+  });
+  // compact a chat's context ("/compact"): Handoff's own run, or a chat not running anywhere (resumed
+  // to compact). A chat open in Claude Desktop or a terminal can't take slash commands from outside.
+  route('POST', /^\/api\/sessions\/([0-9a-f-]{36})\/compact$/, async (req, res, ctx, m) => {
+    const id = m[1];
+    const run = runner.bySession(id);
+    const info = run ? null : await store.sessionInfo(id);
+    if (!run && !info) throw httpErr(404, 'no such session');
+    if (!run && info.live) throw httpErr(409, `This chat is open in ${info.live.entrypoint === 'claude-desktop' ? 'Claude Desktop' : 'a terminal'}: type /compact there. Claude Code doesn't take slash commands sent from outside.`);
+    if (run && !runner.isIdle(run)) throw httpErr(409, 'Claude is working: compact when it has finished.');
+    const b = await readJson(req).catch(() => ({}));
+    const focus = String(b.focus || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 500);
+    const r = await runner.send({ sessionId: id, cwd: run?.cwd || info.cwd, text: focus ? `/compact ${focus}` : '/compact', mode: run?.mode });
+    audit(ctx.ip, 'compact', { sessionId: id });
+    json(res, 200, { ok: true, ...r });
   });
 
   // sub-agent runs: the list, and one run's messages
