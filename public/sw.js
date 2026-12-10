@@ -1,6 +1,6 @@
 'use strict';
 // Service worker: shows Handoff's push notifications, opens the right chat when one is tapped, answers
-// an approval straight from its Allow / Deny buttons, and takes text and photos shared to Handoff
+// an approval straight from its Allow / Deny buttons, and takes text, links and files shared to Handoff
 // from other apps. It doesn't cache pages or intercept anything else.
 
 const SHARE_CACHE = 'handoff-share';
@@ -55,8 +55,8 @@ self.addEventListener('notificationclick', e => {
   e.waitUntil(openPage(url));
 });
 
-// "Share → Handoff" from another app (manifest share_target): keep what was shared for the New session
-// page, which picks it up and clears it. Up to 4 photos, like the photo button.
+// "Share → Handoff" from another app (manifest share_target): keep what was shared (text, links, and up
+// to 8 files of any kind) for the share page, which asks where to send it and clears it.
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'POST' || url.origin !== self.location.origin || url.pathname !== '/share') return;
@@ -67,10 +67,10 @@ self.addEventListener('fetch', e => {
       for (const key of await cache.keys()) await cache.delete(key);
       const text = ['title', 'text', 'url'].map(k => String(form.get(k) || '').trim()).filter(Boolean)
         .filter((v, i, all) => all.indexOf(v) === i).join('\n');
-      const photos = form.getAll('photos').filter(f => f && typeof f === 'object' && /^image\//.test(f.type)).slice(0, 4);
+      const files = [...form.getAll('files'), ...form.getAll('photos')].filter(f => f && typeof f === 'object' && f.size > 0).slice(0, 8);
       await cache.put('/shared/text', new Response(text, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));
-      await Promise.all(photos.map((f, i) => cache.put(`/shared/photo/${i}`, new Response(f, { headers: { 'Content-Type': f.type } }))));
+      await Promise.all(files.map((f, i) => cache.put(`/shared/file/${i}`, new Response(f, { headers: { 'Content-Type': f.type || 'application/octet-stream', 'X-Name': encodeURIComponent(f.name || '') } }))));
     } catch { /* nothing usable was shared: the page opens empty */ }
-    return Response.redirect('/#/new?shared=1', 303);
+    return Response.redirect('/#/shared', 303);
   })());
 });

@@ -12,8 +12,8 @@ import { tailFile, normalize, UUID_RE, projectName } from './store.js';
 import { httpErr } from './runner.js';
 import { injectMessage } from './inbox.js';
 import { changes, diff, commit as gitCommit, push as gitPush, discard as gitDiscard, commitContext, tidyMessage, createWorktree, dropWorktree, removeWorktree } from './changes.js';
-import { parseImages, saveForLiveSession } from './attachments.js';
-import { json, sse, readJson, clientIp, delay, BODY_WITH_PHOTOS } from './http-util.js';
+import { parseImages, saveForLiveSession, parseFiles, saveFilesNote } from './attachments.js';
+import { json, sse, readJson, clientIp, delay, BODY_WITH_PHOTOS, BODY_WITH_FILES } from './http-util.js';
 import { mentionedPorts } from './preview.js';
 import { SessionMeta, Shares, toMarkdown } from './organise.js';
 import { answerBody } from './notify.js';
@@ -587,8 +587,8 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
   });
 
   route('POST', /^\/api\/sessions\/new$/, async (req, res, ctx) => {
-    const b = await readJson(req, BODY_WITH_PHOTOS);
-    const images = parseImages(b.images);
+    const b = await readJson(req, BODY_WITH_FILES);
+    const images = parseImages(b.images), shared = parseFiles(b.files);
     let cwd = String(b.cwd || '').trim(), wt = null;
     // its own worktree: a new folder and branch made from the project's last commit
     if (b.worktree) {
@@ -598,20 +598,25 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
       cwd = wt.cwd;
     }
     let r;
-    try { r = await runner.send({ cwd, text: String(b.text ?? ''), images, mode: b.mode, model: b.model || undefined, effort: b.effort || undefined }); }
-    catch (e) { if (wt) await dropWorktree(wt); throw e; }
-    audit(ctx.ip, 'session_new', { cwd, sessionId: r.sessionId, worktree: wt?.branch, mode: b.mode, model: b.model, effort: b.effort, photos: images.length || undefined, text: String(b.text ?? '').slice(0, 200) });
+    try {
+      let text = String(b.text ?? '');
+      if (shared.length) { runner.checkStart(cwd); text = (text.trim() || 'Please look at this.') + await saveFilesNote(cwd, shared); }
+      r = await runner.send({ cwd, text, images, mode: b.mode, model: b.model || undefined, effort: b.effort || undefined });
+    } catch (e) { if (wt) await dropWorktree(wt); throw e; }
+    audit(ctx.ip, 'session_new', { cwd, sessionId: r.sessionId, worktree: wt?.branch, mode: b.mode, model: b.model, effort: b.effort, photos: images.length || undefined, files: shared.length || undefined, text: String(b.text ?? '').slice(0, 200) });
     json(res, 200, wt ? { ...r, worktree: { branch: wt.branch, path: wt.worktree, from: wt.from } } : r);
   });
 
   route('POST', /^\/api\/sessions\/([0-9a-f-]{36})\/message$/, async (req, res, ctx, m) => {
-    const b = await readJson(req, BODY_WITH_PHOTOS);
-    const images = parseImages(b.images);
+    const b = await readJson(req, BODY_WITH_FILES);
+    const images = parseImages(b.images), shared = parseFiles(b.files);
     if (typeof b.text !== 'string') b.text = '';
     const info = await store.sessionInfo(m[1]);
     const run = runner.bySession(m[1]);
     if (!info && !run) return json(res, 404, { error: 'session not found' });
     const fork = !!b.fork;
+    // files shared from the phone: saved in the chat's project folder and named in the message
+    if (shared.length) b.text = (b.text.trim() || 'Please look at this.') + await saveFilesNote(run?.cwd || info.cwd, shared);
     // Open in Claude Desktop / a terminal right now: deliver straight into that process through its
     // local inbox, so the prompt shows up on the computer in real time (and no second writer is started).
     const live = !run && !fork ? info?.live : null;
@@ -655,7 +660,7 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
     const ctx = { url, ip, token };
     // "Share → Handoff" is answered by the page's service worker; if that isn't installed yet, the
     // share arrives here: open the New session page instead of an error (what was shared is lost)
-    if (url.pathname === '/share' && req.method === 'POST') { req.resume(); res.writeHead(303, { Location: '/#/new?shared=0' }); return res.end(); }
+    if (url.pathname === '/share' && req.method === 'POST') { req.resume(); res.writeHead(303, { Location: '/#/shared?shared=0' }); return res.end(); }
     if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url.pathname, filesHash.slice(0, 12));
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       // CSRF: same-origin JSON requests with our custom header only. Our own page always sends it,

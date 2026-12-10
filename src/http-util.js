@@ -16,6 +16,7 @@ export function sse(res) {
 }
 
 export const BODY_WITH_PHOTOS = 4 * 7 * 1024 * 1024; // up to 4 photos of 5 MB, base64-encoded
+export const BODY_WITH_FILES = BODY_WITH_PHOTOS + 34 * 1024 * 1024; // and up to 25 MB of files, base64-encoded
 
 export async function readJson(req, limit = 256 * 1024) {
   const ct = String(req.headers['content-type'] || '');

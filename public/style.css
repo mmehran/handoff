@@ -639,3 +639,11 @@ button.card.keep.on { border-color: var(--accent); background: var(--accent-soft
 .ctx-meter.warn .ctx-bar > span { background: var(--warn, #d9a12b); }
 .ctx-meter.full .ctx-bar > span { background: var(--danger, #d9534f); }
 .ctx-meter.full { color: var(--text); }
+
+/* Share → Handoff */
+.shared-files { display: flex; flex-direction: column; gap: 6px; }
+.shared-file { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.shared-file .sf-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.share-in > .btn.primary { align-self: flex-start; }
+.card.share-target { text-align: left; width: 100%; cursor: pointer; }
+.card.share-target .t { display: flex; gap: 8px; align-items: center; font-weight: 600; }

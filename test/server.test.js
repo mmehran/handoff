@@ -519,7 +519,7 @@ test('a share that reaches the server (service worker not installed yet) opens t
   fd.append('text', 'Look at this');
   const r = await fetch(base + '/share', { method: 'POST', body: fd, redirect: 'manual' });
   assert.equal(r.status, 303);
-  assert.equal(r.headers.get('location'), '/#/new?shared=0');
+  assert.equal(r.headers.get('location'), '/#/shared?shared=0');
   const m = await (await fetch(base + '/manifest.webmanifest')).json();
   assert.equal(m.share_target.action, '/share');
   assert.deepEqual(m.shortcuts.map(s => s.url), ['/#/new', '/#/?search=1']);
@@ -584,4 +584,26 @@ test('compact: a Handoff session gets "/compact"; one open in Claude Desktop is 
   const msg = await done;
   assert.match(msg.text, /\/compact keep the API design/);
   assert.equal((await req('POST', '/api/sessions/00000000-0000-4000-8000-000000000000/compact', {})).status, 404);
+  await req('POST', `/api/sessions/${sid}/stop`, {});
+});
+
+test('shared files: saved in the project\'s .handoff-uploads and named in the message; limits checked', async () => {
+  for (const run of (await req('GET', '/api/live')).json.runs) await req('POST', `/api/sessions/${run.sessionId}/stop`, {});
+  await new Promise(res => setTimeout(res, 300));
+  const data = Buffer.from('id,amount\n1,20\n').toString('base64');
+  const r = await req('POST', '/api/sessions/new', { cwd: work, text: 'plain:what is in this?', files: [{ name: 'report.csv', type: 'text/csv', data }] });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const msg = await sseWait(`/api/sessions/${r.json.sessionId}/stream?from=0`, (e, d) => e === 'msg' && d.kind === 'assistant' && /echo/.test(d.text));
+  const saved = /(\.handoff-uploads\/\d{4}-\d{2}-\d{2}-[0-9a-f]{8}-report\.csv) \(report\.csv\)/.exec(msg.text);
+  assert.ok(saved, msg.text);
+  assert.equal(fs.readFileSync(path.join(work, saved[1]), 'utf8'), 'id,amount\n1,20\n');
+  // into an existing chat
+  await new Promise(res => setTimeout(res, 300));
+  const m = await req('POST', `/api/sessions/${r.json.sessionId}/message`, { text: 'plain:and this', files: [{ name: '../../evil name.txt', data: Buffer.from('x').toString('base64') }] });
+  assert.equal(m.status, 200, JSON.stringify(m.json));
+  const msg2 = await sseWait(`/api/sessions/${r.json.sessionId}/stream?from=0`, (e, d) => e === 'msg' && d.kind === 'assistant' && /and this/.test(d.text));
+  assert.match(msg2.text, /\.handoff-uploads\/[\w-]+-evil-name\.txt \(evil name\.txt\)/);
+  assert.equal((await req('POST', '/api/sessions/new', { cwd: work, text: 'x', files: Array(7).fill({ name: 'a.txt', data }) })).status, 400);
+  assert.equal((await req('POST', '/api/sessions/new', { cwd: work, text: 'x', files: [{ name: 'a.txt', data: '' }] })).status, 400);
+  await req('POST', `/api/sessions/${r.json.sessionId}/stop`, {});
 });

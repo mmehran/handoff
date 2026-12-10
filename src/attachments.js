@@ -90,3 +90,32 @@ export async function saveForLiveSession(cwd, images) {
   const names = await saveUploads(cwd, images.map(img => ({ bytes: img.bytes, ext: EXT[img.media_type] })));
   return `\n\n(I attached ${names.length === 1 ? 'a photo' : `${names.length} photos`} from my phone: ${names.join(', ')}. Open ${names.length === 1 ? 'it' : 'them'} with the Read tool to see ${names.length === 1 ? 'it' : 'them'}.)`;
 }
+
+// Files of any kind shared from the phone (Share → Handoff, or the attach button): saved in the
+// project's .handoff-uploads folder like photos for a laptop session, and named in the message so
+// Claude opens them with its Read tool (text, code, PDFs, images). [{ name, type, data (base64) }]
+export const MAX_FILES = 6;
+const MAX_FILE_BYTES = 10 * 1024 * 1024, MAX_FILES_TOTAL = 25 * 1024 * 1024;
+export function parseFiles(list) {
+  if (list == null) return [];
+  if (!Array.isArray(list)) throw httpErr(400, 'files must be a list');
+  if (list.length > MAX_FILES) throw httpErr(400, `at most ${MAX_FILES} files per message`);
+  let total = 0;
+  return list.map(f => {
+    const data = String(f?.data || '');
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw httpErr(400, 'file is not valid base64');
+    const bytes = Buffer.from(data, 'base64');
+    if (!bytes.length) throw httpErr(400, 'an empty file');
+    if (bytes.length > MAX_FILE_BYTES) throw httpErr(413, 'each file must be under 10 MB');
+    if ((total += bytes.length) > MAX_FILES_TOTAL) throw httpErr(413, 'files together must be under 25 MB');
+    const name = String(f?.name || 'file').split(/[\\/]/).pop().slice(0, 120) || 'file';
+    const ext = (/\.([A-Za-z0-9]{1,10})$/.exec(name)?.[1] || 'bin').toLowerCase();
+    return { name, bytes, ext };
+  });
+}
+
+export async function saveFilesNote(cwd, files) {
+  const names = await saveUploads(cwd, files);
+  const list = names.map((n, i) => `${n} (${files[i].name})`).join(', ');
+  return `\n\n(I shared ${names.length === 1 ? 'a file' : `${names.length} files`} from my phone, saved in the project folder: ${list}. Open ${names.length === 1 ? 'it' : 'them'} with the Read tool.)`;
+}

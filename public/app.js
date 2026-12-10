@@ -2939,10 +2939,11 @@ async function newView(params) {
   const browse = h('button', { class: 'btn', onclick: () => pickFolder(cwd.value.trim(), d => { cwd.value = d.path; known = d; syncWt(); ta.focus(); }) }, '📁 Browse');
   const recent = projects.slice(0, 8).map(p => h('button', { class: 'chip-btn', title: p.cwd, onclick: () => { cwd.value = p.cwd; known = null; syncWt(); ta.focus(); } }, p.name));
 
+  const sharedList = [], sharedFiles = fileList(sharedList); // files shared from another app
   const go = h('button', { class: 'btn primary', onclick: async () => {
     go.disabled = true; err.textContent = wtBox.checked ? 'Making the worktree and starting Claude…' : 'Starting Claude…';
     try {
-      const r = await api('POST', '/api/sessions/new', { cwd: cwd.value.trim(), text: ta.value, images: photos.take(), ...picks.values(),
+      const r = await api('POST', '/api/sessions/new', { cwd: cwd.value.trim(), text: ta.value, images: photos.take(), files: sharedFiles.count() ? await sharedFiles.take() : undefined, ...picks.values(),
         worktree: wtBox.checked ? (wtName.value.trim() || true) : undefined });
       if (r.worktree) toast(`Claude is working in a new worktree, on ${r.worktree.branch}`, 5000);
       location.hash = `#/s/${r.sessionId}`;
@@ -2952,29 +2953,118 @@ async function newView(params) {
     h('div', { class: 'label' }, 'Project folder'), h('div', { class: 'row folder-row' }, cwd, browse), dl,
     recent.length ? h('div', { class: 'quick recent' }, ...recent) : null,
     ...(state.me.git ? [h('label', { class: 'row wt-toggle' }, wtBox, 'Work in a new worktree'), wtName, wtNote] : []),
-    h('div', { class: 'label' }, 'Prompt'), ta, photos.strip, photos.input, h('div', { class: 'row' }, photos.button, h('span', { class: 'small muted' }, 'Attach photos (optional)')),
+    h('div', { class: 'label' }, 'Prompt'), ta, photos.strip, sharedFiles.box, photos.input, h('div', { class: 'row' }, photos.button, h('span', { class: 'small muted' }, 'Attach photos (optional)')),
     h('div', { class: 'label' }, 'Model · effort · mode'),
     h('div', { class: 'row opts' }, ...picks.els),
     h('div', { class: 'row' }, h('span', { class: 'grow' }), go), err));
   (cwd.value ? ta : cwd).focus();
-  if (params.get('shared') === '0') toast('Open Handoff once from the Home Screen; after that, sharing to it works', 6000);
-  else if (params.has('shared')) takeShared(ta, photos);
+  if (params.has('shared')) takeShared(ta, photos, sharedList).then(() => sharedFiles.render());
 }
 
-// What another app shared to Handoff (kept by the service worker): into the prompt and photos, once.
-async function takeShared(ta, photos) {
-  if (!('caches' in window)) return;
+// What another app shared to Handoff, kept by the service worker: { text, items: [{ name, type, blob }] }.
+// Read once: it is cleared as it is taken.
+async function readShared() {
+  const out = { text: '', items: [] };
+  if (!('caches' in window)) return out;
   try {
     const cache = await caches.open('handoff-share');
-    const text = await (await cache.match('/shared/text'))?.text();
-    const files = [];
-    for (let i = 0; i < 4; i++) { const r = await cache.match(`/shared/photo/${i}`); if (r) files.push(await r.blob()); }
+    out.text = (await (await cache.match('/shared/text'))?.text()) || '';
+    for (let i = 0; i < 8; i++) {
+      const r = await cache.match(`/shared/file/${i}`) || await cache.match(`/shared/photo/${i}`); // (photo/: an older service worker)
+      if (r) out.items.push({ name: decodeURIComponent(r.headers.get('X-Name') || '') || `shared-${i + 1}`, type: r.headers.get('Content-Type') || '', blob: await r.blob() });
+    }
     for (const key of await cache.keys()) await cache.delete(key);
-    if (text) ta.value = ta.value ? `${ta.value}\n${text}` : text;
-    if (files.length) await photos.add(files);
-    if (text || files.length) toast('Shared into a new session: pick the project folder, then start');
   } catch { /* nothing kept */ }
+  return out;
+}
+const blobToB64 = blob => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result).slice(String(r.result).indexOf(',') + 1));
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(blob);
+});
+const PHOTO_TYPES = /^image\/(jpeg|png|gif|webp)$/;
+// Shared items into the photo picker (photos, up to 4) and a list of files (everything else)
+async function splitShared(items, photos) {
+  const files = [];
+  for (const it of items) {
+    if (PHOTO_TYPES.test(it.type) && photos.count() < 4) {
+      const before = photos.count();
+      await photos.add([it.blob]);
+      if (photos.count() > before) continue;
+    }
+    files.push(it);
+  }
+  return files;
+}
+// The other files waiting to be sent: name, size, ×
+function fileList(files) {
+  const box = h('div', { class: 'shared-files' });
+  const render = () => {
+    box.hidden = !files.length;
+    box.replaceChildren(...files.map((f, i) => h('div', { class: 'shared-file' }, h('span', { class: 'sf-icon', 'aria-hidden': 'true' }, /pdf/.test(f.type) ? '📄' : /^text\/|json|xml|csv/.test(f.type) ? '📝' : /zip|compressed/.test(f.type) ? '🗜' : /^image\//.test(f.type) ? '🖼' : '📎'),
+      h('span', { class: 'grow sf-name' }, f.name), h('span', { class: 'small muted' }, size(f.blob.size)),
+      h('button', { class: 'icon', type: 'button', 'aria-label': `Remove ${f.name}`, onclick: () => { files.splice(i, 1); render(); } }, '×'))));
+  };
+  render();
+  return { box, render, take: async () => Promise.all(files.map(async f => ({ name: f.name, type: f.type, data: await blobToB64(f.blob) }))), count: () => files.length };
+}
+
+// The New session page, opened from the share page: what was shared goes into the prompt, photos and files
+async function takeShared(ta, photos, files) {
+  const { text, items } = state.sharedPending || await readShared();
+  state.sharedPending = null;
+  if (text) ta.value = ta.value ? `${ta.value}\n${text}` : text;
+  files.push(...await splitShared(items, photos));
+  if (text || items.length) toast('Shared into a new session: pick the project folder, then start');
   history.replaceState(null, '', '#/new'); // a reload doesn't take it again
+}
+
+// "Share → Handoff" from another app lands here: what was shared, and where to send it: a chat that
+// is running or recent, or a new session.
+async function sharedView(params) {
+  setTop('Share to Handoff', '#/');
+  const view = $('#view');
+  if (params.get('shared') === '0') return view.replaceChildren(h('div', { class: 'empty' }, 'Open Handoff once from the Home Screen; after that, sharing to it works.'));
+  const got = state.sharedPending || await readShared();
+  state.sharedPending = got; // kept while this page is open (going to New session hands it over)
+  const photos = photoPicker();
+  const ta = h('textarea', { rows: '3', placeholder: 'Add a message for Claude (optional)', 'aria-label': 'Message' });
+  ta.value = got.text;
+  const files = await splitShared(got.items, photos);
+  const flist = fileList(files);
+  if (!got.text && !got.items.length) return view.replaceChildren(h('div', { class: 'empty' }, 'Nothing was shared, or it was already sent. Share something to Handoff from another app.'));
+  const err = h('div', { class: 'error small' });
+  const send = async (id, title) => {
+    err.textContent = `Sending to ${title}…`;
+    for (const b of view.querySelectorAll('button')) b.disabled = true;
+    try {
+      const r = await api('POST', `/api/sessions/${id}/message`, { text: ta.value, images: photos.take(), files: await flist.take() });
+      state.sharedPending = null;
+      toast(r.delivered === 'live' ? 'Sent into the chat on the laptop' : 'Sent to Claude', 4000);
+      location.hash = `#/s/${r.sessionId || id}`;
+    } catch (x) { err.textContent = x.message; for (const b of view.querySelectorAll('button')) b.disabled = false; }
+  };
+  const targets = h('div', { class: 'list' }, h('div', { class: 'muted small' }, 'Loading chats…'));
+  view.replaceChildren(h('div', { class: 'list share-in' },
+    h('div', { class: 'label' }, 'Shared'), ta, photos.strip, flist.box,
+    h('div', { class: 'label' }, 'Send it to'),
+    h('button', { class: 'btn primary', onclick: () => { location.hash = '#/new?shared=1'; } }, '＋ A new session…'),
+    targets, err));
+  // chats: running ones (on the laptop or Handoff's), then pinned, then the latest of recent projects
+  try {
+    const [live, meta, projects] = await Promise.all([api('GET', '/api/live'), api('GET', '/api/meta').catch(() => ({ pinned: [] })), api('GET', '/api/projects').catch(() => [])]);
+    const seen = new Set(), rows = [];
+    const add = (id, title, sub, chip) => { if (!id || seen.has(id)) return; seen.add(id); rows.push(h('button', { class: 'card share-target', onclick: () => send(id, title || 'the chat') }, h('div', { class: 't' }, title || id.slice(0, 8), chip ? h('span', { class: `chip ${chip}` }, chip) : null), sub ? h('div', { class: 's' }, sub) : null)); };
+    for (const r of live.runs || []) add(r.sessionId, r.title, (r.cwd || '').split(/[\\/]/).pop(), r.status);
+    for (const l of live.live || []) add(l.sessionId, l.title, `${l.entrypoint === 'claude-desktop' ? 'Desktop' : 'Terminal'} · ${(l.cwd || '').split(/[\\/]/).pop()}`, l.status);
+    for (const p of meta.pinned || []) add(p.id, `📌 ${p.title}`, (p.cwd || '').split(/[\\/]/).pop());
+    for (const p of (Array.isArray(projects) ? projects : projects.projects || []).slice(0, 4)) {
+      const list = await api('GET', `/api/projects/${encodeURIComponent(p.key)}/sessions`).catch(() => []);
+      for (const s of list.filter(s => !s.archived).slice(0, 3)) add(s.id, s.title, `${p.name} · ${ago(s.mtime)}`);
+    }
+    targets.replaceChildren(...(rows.length ? rows : [h('div', { class: 'empty' }, 'No chats yet: start a new session.')]));
+  } catch (x) { targets.replaceChildren(h('div', { class: 'empty' }, x.message)); }
 }
 
 // ---------- router ----------
@@ -2992,6 +3082,7 @@ async function route() {
     if (parts[0] === 'p' && parts[1]) await projectView(decodeURIComponent(parts[1]));
     else if (parts[0] === 's' && parts[1]) await sessionView(parts[1], params);
     else if (parts[0] === 'new') await newView(params);
+    else if (parts[0] === 'shared') await sharedView(params);
     else if (parts[0] === 'api') await tryItView();
     else if (parts[0] === 'usage') await usageView(params);
     else if (parts[0] === 'print' && parts[1]) await printView(parts[1], params);
