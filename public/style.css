@@ -647,3 +647,14 @@ button.card.keep.on { border-color: var(--accent); background: var(--accent-soft
 .share-in > .btn.primary { align-self: flex-start; }
 .card.share-target { text-align: left; width: 100%; cursor: pointer; }
 .card.share-target .t { display: flex; gap: 8px; align-items: center; font-weight: 600; }
+
+/* scheduled prompts */
+.card.schedule { display: flex; flex-direction: column; gap: 4px; }
+.card.schedule.off { opacity: .65; }
+.card.schedule .row { align-items: center; gap: 8px; }
+.warn-text { color: var(--warn, #d9a12b); }
+.sched-when { gap: 10px; align-items: center; flex-wrap: wrap; }
+.sched-when .days { display: flex; gap: 4px; }
+.sched-when .day { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-weight: 600; cursor: pointer; }
+.sched-when .day.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ctx-sheet textarea { min-height: 84px; resize: vertical; }

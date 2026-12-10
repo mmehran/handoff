@@ -369,6 +369,7 @@ $('#menu').addEventListener('click', () => {
         catch (x) { toast('WhatsApp: ' + x.message, 6000); }
       } }, '💬 Send test WhatsApp') : null,
       h('button', { class: 'btn', onclick: () => { close(); location.hash = '#/usage'; } }, '📊 Usage and limits'),
+      h('button', { class: 'btn', onclick: () => { close(); location.hash = '#/schedules'; } }, '⏰ Scheduled prompts'),
       h('button', { class: 'btn', onclick: () => { close(); showLaptop(); } }, '💻 Laptop: battery and keep awake…'),
       h('button', { class: 'btn', onclick: () => { close(); showApiSettings(); } }, '🔑 API access…'),
       h('button', { class: 'btn', onclick: async () => { await api('POST', '/api/logout'); location.reload(); } }, '↪ Sign out'),
@@ -3067,6 +3068,115 @@ async function sharedView(params) {
   } catch (x) { targets.replaceChildren(h('div', { class: 'empty' }, x.message)); }
 }
 
+
+// ---------- scheduled prompts ----------
+// "Every morning at 9: run the tests and tell me what failed": a list of schedules, each with when it
+// runs next, its last results, Run now, a switch, and an editor.
+async function schedulesView() {
+  setTop('Scheduled prompts', '#/');
+  state.activeProject = null; markActive();
+  const gen = state.gen;
+  const render = async () => {
+    let list;
+    try { list = await api('GET', '/api/schedules'); } catch (x) { return view.replaceChildren(h('div', { class: 'empty' }, x.message)); }
+    if (gen !== state.gen) return;
+    view.replaceChildren(h('div', { class: 'list schedules' },
+      h('div', { class: 'small muted' }, 'Claude runs these on the laptop by themselves and sends you the last reply on WhatsApp and your phone. They run while the laptop is on and Handoff is running; one missed by less than 3 hours is made up.'),
+      h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { class: 'btn primary', onclick: () => editSchedule(null, render) }, '＋ New schedule')),
+      ...(list.length ? list.map(s => scheduleCard(s, render)) : [h('div', { class: 'empty' }, 'No schedules yet. Try "every weekday at 9: run the tests and tell me what failed".')])));
+  };
+  await render();
+  const t = setInterval(() => { if (gen === state.gen && !document.querySelector('.overlay')) render(); }, 30e3);
+  state.cleanup.push(() => clearInterval(t));
+}
+
+function scheduleCard(s, refresh) {
+  const last = s.history?.[0];
+  const sw = h('input', { type: 'checkbox', checked: s.enabled, 'aria-label': 'On' });
+  sw.addEventListener('change', async () => {
+    try { await api('POST', `/api/schedules/${s.id}`, { enabled: sw.checked }); refresh(); }
+    catch (x) { toast(x.message, 6000); sw.checked = !sw.checked; }
+  });
+  const runNow = h('button', { class: 'btn sm', disabled: s.running, onclick: async () => {
+    runNow.disabled = true;
+    try { const r = await api('POST', `/api/schedules/${s.id}/run`); toast('Started', 3000); location.hash = `#/s/${r.sessionId}`; }
+    catch (x) { toast(x.message, 6000); refresh(); }
+  } }, s.running ? 'Running…' : '▶ Run now');
+  const lastLine = last ? h('div', { class: 's' + (last.ok ? '' : ' warn-text') },
+    `Last: ${ago(Date.parse(last.at))} · ${last.ok ? 'done' : last.skipped ? 'skipped' : 'failed'}${last.error ? ': ' + last.error : last.summary ? ': ' + last.summary.split('\n')[0].slice(0, 120) : ''}`) : null;
+  return h('div', { class: 'card schedule' + (s.enabled ? '' : ' off') },
+    h('div', { class: 'row' }, h('div', { class: 't grow' }, s.name), h('label', { class: 'switch-row' }, sw)),
+    h('div', { class: 's' }, `${s.whenText} · ${(s.cwd || '').split(/[\\/]/).pop()}${s.chat === 'continue' ? ' · same chat' : ''}${s.notify ? '' : ' · no alert'}`),
+    h('div', { class: 's' }, s.enabled && s.nextRun ? `Next: ${new Date(s.nextRun).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : 'Off'),
+    lastLine,
+    h('div', { class: 'row' },
+      s.sessionId ? h('a', { class: 'btn sm', href: `#/s/${s.sessionId}` }, 'Open chat') : null,
+      runNow, h('span', { class: 'grow' }),
+      h('button', { class: 'btn sm', onclick: () => editSchedule(s, refresh) }, 'Edit'),
+      s.history?.length ? h('button', { class: 'btn sm', onclick: () => scheduleHistory(s) }, 'History') : null));
+}
+
+function scheduleHistory(s) {
+  const close = openSheet(`${s.name}: history`, h('div', { class: 'list' }, ...s.history.map(e => h(e.sessionId ? 'a' : 'div', { class: 'card', href: e.sessionId ? `#/s/${e.sessionId}` : undefined, onclick: e.sessionId ? () => close() : undefined },
+    h('div', { class: 't' }, `${new Date(e.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} · ${e.ok ? '✅ done' : e.skipped ? '⏭ skipped' : '⚠️ failed'}`),
+    h('div', { class: 's' }, (e.error || e.summary || '').slice(0, 300))))));
+}
+
+async function editSchedule(s, refresh) {
+  const w = s?.when || { kind: 'daily', time: '09:00', days: [1, 2, 3, 4, 5] };
+  const name = h('input', { type: 'text', placeholder: 'Name (optional)', value: s?.name || '' });
+  const prompt = h('textarea', { rows: '4', placeholder: 'e.g. Run the tests and tell me what failed, with the likely cause of each.' });
+  prompt.value = s?.prompt || '';
+  const cwd = h('input', { type: 'text', placeholder: 'Project folder', value: s?.cwd || '', autocapitalize: 'off', spellcheck: 'false' });
+  const browse = h('button', { class: 'btn', type: 'button', onclick: () => pickFolder(cwd.value.trim(), d => { cwd.value = d.path; }) }, '📁');
+  const projects = state.projects || await api('GET', '/api/projects').catch(() => []);
+  const quick = h('div', { class: 'quick recent' }, ...projects.slice(0, 6).map(p => h('button', { class: 'chip-btn', type: 'button', title: p.cwd, onclick: () => { cwd.value = p.cwd; } }, p.name)));
+  const kind = h('select', {}, h('option', { value: 'daily' }, 'At a time, on days'), h('option', { value: 'hours' }, 'Every few hours'), h('option', { value: 'once' }, 'Once'));
+  kind.value = w.kind;
+  const time = h('input', { type: 'time', value: w.time || '09:00' });
+  const dayNames = ['S', 'M', 'T', 'W', 'T', 'F', 'S'], dayFull = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const days = new Set(w.days || [0, 1, 2, 3, 4, 5, 6]);
+  const dayBtns = dayNames.map((d, i) => { const b = h('button', { type: 'button', class: 'day' + (days.has(i) ? ' on' : ''), title: dayFull[i], 'aria-pressed': String(days.has(i)) }, d); b.addEventListener('click', () => { days.has(i) ? days.delete(i) : days.add(i); b.classList.toggle('on', days.has(i)); b.setAttribute('aria-pressed', String(days.has(i))); }); return b; });
+  const every = h('select', {}, ...[1, 2, 3, 4, 6, 8, 12, 24].map(n => h('option', { value: n }, n === 1 ? 'every hour' : `every ${n} hours`)));
+  every.value = String(w.every || 4);
+  const pad = n => String(n).padStart(2, '0');
+  const localIso = t => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  const at = h('input', { type: 'datetime-local', value: localIso(w.at ? Date.parse(w.at) : Date.now() + 3600e3) });
+  const dailyBox = h('div', { class: 'row sched-when' }, time, h('div', { class: 'days' }, ...dayBtns));
+  const syncKind = () => { dailyBox.hidden = kind.value !== 'daily'; every.hidden = kind.value !== 'hours'; at.hidden = kind.value !== 'once'; };
+  kind.addEventListener('change', syncKind); syncKind();
+  const chat = h('select', {}, h('option', { value: 'new' }, 'A new chat each time'), h('option', { value: 'continue' }, 'Continue the same chat'));
+  chat.value = s?.chat || 'new';
+  const notify = h('input', { type: 'checkbox', checked: s ? s.notify : true });
+  const picks = makePickers({ model: s?.model, effort: s?.effort, mode: s?.mode });
+  const err = h('div', { class: 'error small' });
+  const save = h('button', { class: 'btn primary' }, s ? 'Save' : 'Create');
+  save.addEventListener('click', async () => {
+    const when = kind.value === 'daily' ? { kind: 'daily', time: time.value, days: [...days] } : kind.value === 'hours' ? { kind: 'hours', every: Number(every.value) } : { kind: 'once', at: new Date(at.value).toISOString() };
+    const v = picks.values();
+    save.disabled = true; err.textContent = '';
+    try {
+      await api('POST', s ? `/api/schedules/${s.id}` : '/api/schedules', { name: name.value, prompt: prompt.value, cwd: cwd.value.trim(), when, chat: chat.value, notify: notify.checked, mode: v.mode, effort: v.effort || '', model: v.model && v.model !== 'default' ? v.model : '', ...(s ? {} : { enabled: true }) });
+      close(); toast(s ? 'Saved' : 'Scheduled', 3000); refresh();
+    } catch (x) { err.textContent = x.message; save.disabled = false; }
+  });
+  const del = s ? h('button', { class: 'btn danger', onclick: async () => {
+    if (!confirm(`Delete "${s.name}"?`)) return;
+    try { await api('DELETE', `/api/schedules/${s.id}`); close(); refresh(); } catch (x) { err.textContent = x.message; }
+  } }, 'Delete') : null;
+  const close = openSheet(s ? 'Edit schedule' : 'New schedule',
+    h('div', { class: 'label' }, 'Prompt'), prompt,
+    h('div', { class: 'label' }, 'Project folder'), h('div', { class: 'row folder-row' }, cwd, browse), quick,
+    h('div', { class: 'label' }, 'When (laptop time)'), kind, dailyBox, every, at,
+    h('div', { class: 'label' }, 'Chat'), chat,
+    h('div', { class: 'label' }, 'Model · effort · mode'), h('div', { class: 'row opts' }, ...picks.els),
+    h('div', { class: 'small muted' }, 'Nobody is there to approve tools while it runs: with "Ask permissions" Claude waits for you (you get the usual approval alert). Accept edits or bypass lets it work alone.'),
+    h('label', { class: 'row' }, notify, 'Send me the reply on WhatsApp and my phone'),
+    name,
+    err, h('div', { class: 'row' }, del, h('span', { class: 'grow' }), save));
+  (s ? save : prompt).focus();
+}
+
 // ---------- router ----------
 async function route() {
   if (!state.me) return;
@@ -3085,6 +3195,7 @@ async function route() {
     else if (parts[0] === 'shared') await sharedView(params);
     else if (parts[0] === 'api') await tryItView();
     else if (parts[0] === 'usage') await usageView(params);
+    else if (parts[0] === 'schedules') await schedulesView(params);
     else if (parts[0] === 'print' && parts[1]) await printView(parts[1], params);
     else await homeView();
   } catch (x) {

@@ -498,6 +498,25 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
     const days = [1, 7, 30, 90].includes(Number(ctx.url.searchParams.get('days'))) ? Number(ctx.url.searchParams.get('days')) : 30;
     json(res, 200, { ...(await core.usage.report({ days })), limits: core.limits.view(), guard: core.guard.view() });
   });
+  // scheduled prompts
+  const schedId = /^\/api\/schedules\/([0-9a-f]{12})$/;
+  route('GET', /^\/api\/schedules$/, (req, res) => json(res, 200, core.schedules.view()));
+  route('POST', /^\/api\/schedules$/, async (req, res, ctx) => {
+    const s = core.schedules.set(null, await readJson(req));
+    audit(ctx.ip, 'schedule_new', { id: s.id, name: s.name, cwd: s.cwd, when: s.whenText });
+    json(res, 200, s);
+  });
+  route('POST', schedId, async (req, res, ctx, m) => {
+    const s = core.schedules.set(m[1], await readJson(req));
+    audit(ctx.ip, 'schedule_change', { id: s.id, name: s.name, enabled: s.enabled, when: s.whenText });
+    json(res, 200, s);
+  });
+  route('DELETE', schedId, (req, res, ctx, m) => { audit(ctx.ip, 'schedule_delete', { id: m[1] }); json(res, 200, core.schedules.remove(m[1])); });
+  route('POST', /^\/api\/schedules\/([0-9a-f]{12})\/run$/, async (req, res, ctx, m) => {
+    const r = await core.schedules.run(m[1]);
+    audit(ctx.ip, 'schedule_run', { id: m[1], sessionId: r.sessionId });
+    json(res, 200, r);
+  });
   // limit alerts and the daily spending cap
   route('GET', /^\/api\/guard$/, async (req, res) => json(res, 200, core.guard.view()));
   route('POST', /^\/api\/guard$/, async (req, res, ctx) => {
