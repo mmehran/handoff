@@ -656,6 +656,35 @@ function limitCard(l, onCheck) {
     l.at ? h('div', { class: 'small muted' }, `As of ${ago(l.at)}. Sessions in Claude Desktop use the same limits but only report them to the app itself.`) : null);
 }
 
+// Usage page: alerts when a plan limit passes a level, and a daily spending cap that pauses
+// Handoff's own runs (sessions open on the laptop keep going)
+function guardCard(g, todayCost, onChange) {
+  const save = async patch => {
+    try { onChange(await api('POST', '/api/guard', patch)); toast('Saved'); } catch (x) { toast(x.message, 6000); }
+  };
+  const alertsBox = h('input', { type: 'checkbox', id: 'g-alerts' });
+  alertsBox.checked = g.limitAlerts;
+  alertsBox.addEventListener('change', () => save({ limitAlerts: alertsBox.checked }));
+  const level = h('select', { 'aria-label': 'Alert level', disabled: !g.limitAlerts }, ...g.levels.map(n => h('option', { value: String(n) }, `${n}%`)));
+  level.value = String(g.level);
+  level.addEventListener('change', () => save({ level: Number(level.value) }));
+  const cap = h('input', { type: 'number', min: '1', step: '1', inputmode: 'decimal', placeholder: 'No cap', value: g.capUsd ?? '', 'aria-label': 'Daily cap in dollars', class: 'cap-input' });
+  const setCap = h('button', { class: 'btn sm', onclick: () => save({ capUsd: cap.value.trim() === '' ? null : Number(cap.value) }) }, 'Save');
+  cap.addEventListener('keydown', ev => { if (ev.key === 'Enter') setCap.click(); });
+  const pct = g.capUsd ? Math.min(100, Math.round(todayCost / g.capUsd * 100)) : 0;
+  const bar = h('div', { class: 'limit-bar' }, h('span', {}));
+  bar.firstChild.style.width = pct + '%';
+  bar.classList.toggle('warn', pct >= 75); bar.classList.toggle('full', pct >= 100);
+  return h('div', { class: 'card guard' },
+    h('b', {}, 'Alerts and spending cap'),
+    h('div', { class: 'row guard-row' }, h('label', { for: 'g-alerts', class: 'row grow' }, alertsBox, 'Alert me when a plan limit passes'), level),
+    h('div', { class: 'small muted' }, 'On WhatsApp and phones, once per limit window, and again if it runs out.'),
+    h('div', { class: 'row guard-row' }, h('span', { class: 'grow' }, 'Daily spending cap ($)'), cap, setCap),
+    g.capUsd ? h('div', {}, bar, h('div', { class: 'small muted' }, g.paused
+      ? `⏸ Reached: about $${todayCost.toFixed(2)} of $${g.capUsd} today. Handoff's own runs are paused until midnight or until you raise the cap.`
+      : `About $${todayCost.toFixed(2)} of $${g.capUsd} today. At the cap, Handoff stops starting or continuing its own runs (scheduled ones too) until midnight; sessions open on the laptop keep going.`)) : h('div', { class: 'small muted' }, 'Off. Set one to pause Handoff\'s own runs once today\'s estimated cost reaches it.'));
+}
+
 async function usageView(params) {
   setTop('Usage and limits', '#/');
   state.activeProject = null; markActive();
@@ -682,6 +711,7 @@ async function usageView(params) {
         try { const r = await api('POST', '/api/usage/limits'); d.limits = r.limits; if (!r.reported) toast('Claude Code answered but didn\'t report limits.', 5000); render(); }
         catch (x) { toast(x.message, 6000); }
       }),
+      d.guard ? guardCard(d.guard, d.totals.today.cost, g => { d.guard = g; render(); }) : null,
       h('div', { class: 'stats' }, tile('Last 5 hours', d.totals.fiveHours), tile('Today', d.totals.today), tile('Last 7 days', d.totals.week)),
       h('div', { class: 'small muted' }, 'Cost is an estimate at API list prices, for every Claude Code session on this computer (Desktop, terminal, IDE and Handoff). A Pro or Max plan isn\'t billed per token.'),
       range,

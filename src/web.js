@@ -480,7 +480,16 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
   // ---------- usage: tokens, estimated cost and the plan's limits ----------
   route('GET', /^\/api\/usage$/, async (req, res, ctx) => {
     const days = [1, 7, 30, 90].includes(Number(ctx.url.searchParams.get('days'))) ? Number(ctx.url.searchParams.get('days')) : 30;
-    json(res, 200, { ...(await core.usage.report({ days })), limits: core.limits.view() });
+    json(res, 200, { ...(await core.usage.report({ days })), limits: core.limits.view(), guard: core.guard.view() });
+  });
+  // limit alerts and the daily spending cap
+  route('GET', /^\/api\/guard$/, async (req, res) => json(res, 200, core.guard.view()));
+  route('POST', /^\/api\/guard$/, async (req, res, ctx) => {
+    const b = await readJson(req);
+    const v = core.guard.set({ limitAlerts: b.limitAlerts, level: b.level, capUsd: b.capUsd });
+    audit(ctx.ip, 'guard', { limitAlerts: v.limitAlerts, level: v.level, capUsd: v.capUsd });
+    await core.guard.refreshCost().catch(() => {});
+    json(res, 200, core.guard.view());
   });
   // "Check now": one tiny request so Claude Code reports the limits as they are this minute
   let checking = null;

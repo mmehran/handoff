@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- **Limit alerts and a daily spending cap** (Usage page): a WhatsApp and phone alert when the 5-hour or weekly plan limit passes your level (80% by default) and when it runs out, once per window. An optional daily cap on the estimated cost pauses Handoff's own runs (new prompts, chained and scheduled ones) until midnight or until it is raised; sessions open on the laptop keep going.
 - **Claude's questions open as a popup**, as in Claude Desktop: one question per step (tabs when there are several), options with their descriptions, several choices where Claude allows it, "Something else" to type an answer, and Back / Next / Submit. Keys 1–9 pick an option. A short chime plays when a question arrives (menu → "Sound when Claude asks a question", on by default, per device), and phones vibrate. It opens by itself while Claude waits; closing it keeps the question open, and the card in the chat opens it again.
 - **The step list Claude Desktop shows under a message**, pinned at the top of the chat: "1 of 7 done", the step in progress, and the whole list with ticks, a spinning ring and dashed rings, as in Claude Desktop. It follows the list as Claude moves through it. The raw step-list tool calls no longer show as rows in the chat.
 - **What Claude is doing right now, and for how long:** "Running subagent: Implement phase 2 · 7m 11s", "Running: Run the tests · 12s", "Running 5 subagents", and how many are working in the background.

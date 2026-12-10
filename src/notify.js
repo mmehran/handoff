@@ -359,6 +359,14 @@ export class Notifier {
     return { text, muted: this.isMuted(info?.cwd), push };
   }
 
+  // An alert that isn't about one session (limits, spending, schedules): WhatsApp and phones.
+  notice({ title, body = '', url = '/', tag = '' }) {
+    if (!this.active) return false;
+    if (this.on) this.send([`*${title}*`, body].filter(Boolean).join('\n')).catch(e => this.log(`[notify] WhatsApp send failed (notice): ${e.message}`));
+    if (this.push?.has()) this.push.send({ title, body: body.replace(/\*/g, ''), url, tag: tag || title }, { urgent: false }).catch(e => this.log(`[push] ${e.message}`));
+    return true;
+  }
+
   async sendWhatsApp(text) {
     const r = await fetch(`${this.cfg.notify.url}/send`, {
       method: 'POST', signal: AbortSignal.timeout(15000),

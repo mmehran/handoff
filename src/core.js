@@ -18,6 +18,7 @@ import { FolderPicker } from './folders.js';
 import { needsHttp } from './services.js';
 import { KeyStore } from './apikeys.js';
 import { Usage, Limits } from './usage.js';
+import { Guard } from './guard.js';
 import { PromptQueue } from './queue.js';
 import { Laptop } from './laptop.js';
 
@@ -136,11 +137,16 @@ export function createCore(cfg, { claudePath, log = console.log } = {}) {
   // on every run Handoff drives
   const usage = new Usage({ store, dataDir: DATA_DIR, log });
   const limits = new Limits({ dataDir: DATA_DIR });
-  runner.on('rate_limit', info => limits.update(info));
+  // limit alerts and the daily spending cap (pauses Handoff's own runs)
+  const guard = new Guard({ dataDir: DATA_DIR, usage: cfg.web ? usage : null, limits, notifier, log, checkEvery: cfg.web ? 120e3 : 0 });
+  runner.on('rate_limit', info => { limits.update(info); guard.onLimits(); });
+  runner.gate = () => guard.blocked();
+  let costSoon = null; // a turn of ours finished: count today's cost again shortly (it may have crossed the cap)
+  runner.on('result', () => { clearTimeout(costSoon); costSoon = setTimeout(() => guard.refreshCost().catch(() => {}), 5e3); costSoon.unref?.(); });
   // the first count reads every transcript (can take half a minute): do it before anyone asks
-  const usageTimer = cfg.web ? setTimeout(() => usage.update().catch(e => log(`[usage] ${e.message}`)), 30e3) : null;
+  const usageTimer = cfg.web ? setTimeout(() => usage.update().then(() => guard.refreshCost()).catch(e => log(`[usage] ${e.message}`)), 30e3) : null;
   usageTimer?.unref?.();
 
-  const stop = () => { clearTimeout(searchTimer); clearTimeout(usageTimer); queue.stop(); laptop.stop(); runner.shutdown(); notifier.stop(); keys.flush(); };
-  return { cfg, store, runner, push, notifier, events, audit, answerQuestion, files, activity, folderPicker, search, keys, usage, limits, queue, laptop, stop, log };
+  const stop = () => { clearTimeout(searchTimer); clearTimeout(usageTimer); clearTimeout(costSoon); guard.stop(); queue.stop(); laptop.stop(); runner.shutdown(); notifier.stop(); keys.flush(); };
+  return { cfg, store, runner, push, notifier, events, audit, answerQuestion, files, activity, folderPicker, search, keys, usage, limits, guard, queue, laptop, stop, log };
 }

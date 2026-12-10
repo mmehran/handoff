@@ -244,6 +244,9 @@ export class Runner extends EventEmitter {
   // uuid: the prompt's id, echoed back by Claude Code so its answer can be matched to it
   // onRun(run): called with the process before the prompt is written, so nothing it says is missed
   async send({ sessionId, cwd, text, content, mode, model, effort, fork, images = [], api = null, uuid, onRun }) {
+    // the daily spending cap (src/guard.js) pauses Handoff's own runs; sessions open on the computer aren't ours to stop
+    const blocked = this.gate?.();
+    if (blocked) throw httpErr(429, blocked);
     if (!content) {
       if (typeof text !== 'string' || (!text.trim() && !images.length)) throw httpErr(400, 'empty message');
       if (text.length > 100_000) throw httpErr(413, 'message too long');

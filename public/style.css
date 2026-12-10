@@ -620,3 +620,10 @@ button.card.keep.on { border-color: var(--accent); background: var(--accent-soft
 .agent-now > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .agent-mark.run { animation: none; } }
 .ctx-sheet > .btn.sm:first-of-type { align-self: flex-start; }
+
+/* usage: alerts and spending cap */
+.card.guard { display: flex; flex-direction: column; gap: 8px; }
+.guard-row { align-items: center; gap: 8px; flex-wrap: nowrap; }
+.guard-row label.row { gap: 8px; align-items: center; min-width: 0; }
+.guard-row select { width: auto; }
+.cap-input { width: 96px; flex: none; }
