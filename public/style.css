@@ -161,6 +161,8 @@ a.card:active { transform: scale(.995); }
 .chip.busy::before, .chip.running::before, .chip.starting::before { animation: pulse 1.4s infinite; }
 .chip.idle { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
 .chip.waiting, .chip.question { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+.chip.draft { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.chip.draft::before { display: none; }
 @keyframes pulse { 50% { opacity: .25; } }
 
 /* ---------- sign-in ---------- */

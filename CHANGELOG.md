@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Drafts**: a message you typed but didn't send (text and photos) stays with its chat on this device and is back when you return; chats with one show a ✎ draft badge. The New session page keeps its prompt too. Drafts are cleared once sent and dropped after 30 days.
+
 ## 1.7.0 (2026-12-10)
 
 ### Added

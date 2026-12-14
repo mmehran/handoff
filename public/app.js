@@ -11,6 +11,46 @@ const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem('handoff.' + k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('handoff.' + k, JSON.stringify(v)); } catch { /* private mode */ } }
 };
+// Drafts: what you typed but didn't send stays with each chat (and with the New session page) on
+// this device. The text is in localStorage; photos are too big for it, so they go in IndexedDB.
+// Drafts untouched for 30 days are dropped.
+const drafts = (() => {
+  const MAX_AGE = 30 * 864e5;
+  const all = () => {
+    const d = store.get('drafts', {}), now = Date.now();
+    for (const k of Object.keys(d)) if (!d[k] || now - d[k].ts > MAX_AGE) delete d[k];
+    return d;
+  };
+  let db = null;
+  const open = () => db ||= new Promise((res, rej) => {
+    const r = indexedDB.open('handoff-drafts', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('photos');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  const tx = async (mode, fn) => {
+    const d = await open();
+    return new Promise((res, rej) => {
+      const t = d.transaction('photos', mode), req = fn(t.objectStore('photos'));
+      t.oncomplete = () => res(req?.result);
+      t.onerror = () => rej(t.error);
+    });
+  };
+  return {
+    has: id => { const d = all()[id]; return !!d && (!!d.text || d.photos > 0); },
+    text: id => all()[id]?.text || '',
+    // photos as photoPicker keeps them ({media_type, data, preview})
+    photos: async id => { try { return (await tx('readonly', s => s.get(id))) || []; } catch { return []; } },
+    save(id, text, photos = []) {
+      const d = all();
+      if (!text.trim() && !photos.length) delete d[id];
+      else d[id] = { text, photos: photos.length, ts: Date.now() };
+      store.set('drafts', d);
+      tx('readwrite', s => photos.length ? s.put(photos, id) : s.delete(id)).catch(() => {});
+    },
+    clear(id) { this.save(id, '', []); }
+  };
+})();
 // A short two-note chime when Claude asks a question (menu → "Sound for questions"), made with the
 // Web Audio API: no sound file. Browsers only allow sound after the page has been touched once, so
 // the audio is unlocked on the first tap or key press.
@@ -1244,7 +1284,7 @@ async function shrinkPhoto(file) {
   const url = c.toDataURL('image/jpeg', 0.85);
   return { media_type: 'image/jpeg', data: url.slice(url.indexOf(',') + 1), preview: url };
 }
-function photoPicker() {
+function photoPicker({ onChange } = {}) {
   const photos = [];
   const input = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
   const strip = h('div', { class: 'photos', hidden: true });
@@ -1255,6 +1295,7 @@ function photoPicker() {
     strip.replaceChildren(...photos.map((p, i) => h('div', { class: 'photo' }, h('img', { src: p.preview, alt: 'Photo to send' }),
       h('button', { class: 'icon', type: 'button', 'aria-label': 'Remove this photo', onclick: () => { photos.splice(i, 1); render(); } }, '×'))));
     button.replaceChildren('📷', ...[badge(photos.length)].filter(Boolean));
+    onChange?.(photos.slice());
   };
   const add = async files => {
     for (const f of files) {
@@ -1289,14 +1330,14 @@ async function liveCards(compact = false) {
     if (!r.sessionId) continue;
     seen.add(r.sessionId);
     cards.push(h('a', { class: 'card', href: `#/s/${r.sessionId}` },
-      h('div', { class: 't' }, h('span', {}, r.title || 'Remote session'), apiChip(r.via), h('span', { class: `chip ${r.status}` }, compact ? r.status : 'remote · ' + r.status)),
+      h('div', { class: 't' }, h('span', {}, r.title || 'Remote session'), apiChip(r.via), draftChip(r.sessionId), h('span', { class: `chip ${r.status}` }, compact ? r.status : 'remote · ' + r.status)),
       h('div', { class: 's' }, compact ? base(r.cwd) : r.cwd)));
   }
   for (const l of d.live) {
     if (seen.has(l.sessionId)) continue;
     const where = l.entrypoint === 'claude-desktop' ? 'Desktop' : (l.entrypoint || 'CLI');
     cards.push(h('a', { class: 'card', href: `#/s/${l.sessionId}` },
-      h('div', { class: 't' }, h('span', {}, l.title || l.name || l.sessionId.slice(0, 8)),
+      h('div', { class: 't' }, h('span', {}, l.title || l.name || l.sessionId.slice(0, 8)), draftChip(l.sessionId),
         l.question ? h('span', { class: 'chip question' }, 'question') : h('span', { class: `chip ${l.status}` }, l.status)),
       h('div', { class: 's' }, `${where} · ${compact ? base(l.cwd) : l.cwd}`)));
   }
@@ -1453,9 +1494,10 @@ async function projectView(key) {
 }
 
 // one chat in a list: its title (ours if renamed), pin, tags and state
+const draftChip = id => drafts.has(id) ? h('span', { class: 'chip draft', title: 'You have an unsent message here' }, '✎ draft') : null;
 function sessionCard(s) {
   return h('a', { class: 'card', href: `#/s/${s.id}` },
-    h('div', { class: 't' }, s.pinned ? '📌 ' : '', s.title, apiChip(s.via), s.run ? h('span', { class: `chip ${s.run}` }, 'remote ' + s.run) : s.live ? h('span', { class: `chip ${s.live}` }, s.live) : null),
+    h('div', { class: 't' }, s.pinned ? '📌 ' : '', s.title, apiChip(s.via), draftChip(s.id), s.run ? h('span', { class: `chip ${s.run}` }, 'remote ' + s.run) : s.live ? h('span', { class: `chip ${s.live}` }, s.live) : null),
     h('div', { class: 's' }, [ago(s.mtime), s.size != null ? size(s.size) : '', ...(s.tags || []).map(t => '#' + t), s.archived ? 'archived' : '', s.id.slice(0, 8)].filter(Boolean).join(' · ')));
 }
 
@@ -2660,7 +2702,14 @@ async function sessionView(id, params = new URLSearchParams()) {
   addEventListener('scroll', onScroll, { passive: true });
   state.cleanup.push(() => removeEventListener('scroll', onScroll));
 
-  const photos = photoPicker();
+  // the draft for this chat: saved as you type, restored when you come back, cleared once sent
+  let draftTimer = null;
+  const saveDraft = () => { clearTimeout(draftTimer); draftTimer = setTimeout(() => drafts.save(id, ta.value, photos.snapshot()), 400); };
+  const photos = photoPicker({ onChange: saveDraft });
+  state.cleanup.push(() => { if (draftTimer) { clearTimeout(draftTimer); drafts.save(id, ta.value, photos.snapshot()); } });
+  ta.value = drafts.text(id);
+  drafts.photos(id).then(list => { if (list.length && !photos.count()) photos.restore(list); });
+  ta.addEventListener('input', saveDraft);
   const doSend = async () => {
     const text = ta.value.trim();
     if (!text && !photos.count()) return;
@@ -2671,6 +2720,7 @@ async function sessionView(id, params = new URLSearchParams()) {
     const p = { text, el, photos: images.length > 0 };
     pending.push(p); msgs.append(el); scrollTo(0, document.body.scrollHeight);
     ta.value = ''; ta.style.height = ''; photos.clear(); updateQuick();
+    clearTimeout(draftTimer); draftTimer = null; drafts.clear(id);
     try {
       const body = { text, images, fork: forkBox.checked, ...(isLive() ? {} : picks.values()) };
       const r = await api('POST', `/api/sessions/${id}/message`, body);
@@ -2681,6 +2731,7 @@ async function sessionView(id, params = new URLSearchParams()) {
       el.classList.add('failed'); el.lastChild.textContent = 'not sent: ' + x.message;
       pending.splice(pending.indexOf(p), 1);
       ta.value = text; photos.restore(kept);
+      drafts.save(id, text, kept);
     }
     send.disabled = false;
   };
@@ -2696,6 +2747,7 @@ async function sessionView(id, params = new URLSearchParams()) {
   const updateQuick = () => { quick.hidden = !idleNow || !!ta.value.trim() || !!info.question; };
   renderQuick();
   ta.addEventListener('input', updateQuick);
+  if (ta.value) setTimeout(() => ta.dispatchEvent(new Event('input')), 0); // size the box to the restored draft
   // Chained prompts: "Then" queues what's typed; each step is sent when Claude has finished the one
   // before, even with this page closed
   const queueBox = h('div', { class: 'queue', hidden: true });
@@ -2722,7 +2774,7 @@ async function sessionView(id, params = new URLSearchParams()) {
     if (!text) { toast('Type the next step first, then tap Then.'); ta.focus(); return; }
     try {
       renderQueue(await api('POST', `/api/sessions/${id}/queue`, { text, ...picks.values() }));
-      ta.value = ''; ta.style.height = ''; updateQuick();
+      ta.value = ''; ta.style.height = ''; updateQuick(); saveDraft();
     } catch (x) { toast(x.message); }
   } }, '⏭');
   const composer = h('div', { class: 'composer' }, queueBox, notice, quick, photos.strip, photos.input,
@@ -2930,6 +2982,9 @@ async function newView(params) {
   const dl = h('datalist', { id: 'cwds' }, projects.map(p => h('option', { value: p.cwd })));
   const cwd = h('input', { type: 'text', list: 'cwds', placeholder: 'Folder, e.g. D:\\projects\\my-app', value: params.get('cwd') || '', 'aria-label': 'Project folder' });
   const ta = h('textarea', { rows: '5', placeholder: 'What should Claude do?' });
+  // the prompt you were writing here last time (not when arriving with something shared)
+  if (!params.has('shared')) ta.value = drafts.text('_new');
+  ta.addEventListener('input', () => drafts.save('_new', ta.value));
   const picks = makePickers();
   const photos = photoPicker();
   const err = h('div', { class: 'err' });
@@ -2962,6 +3017,7 @@ async function newView(params) {
       const r = await api('POST', '/api/sessions/new', { cwd: cwd.value.trim(), text: ta.value, images: photos.take(), files: sharedFiles.count() ? await sharedFiles.take() : undefined, ...picks.values(),
         worktree: wtBox.checked ? (wtName.value.trim() || true) : undefined });
       if (r.worktree) toast(`Claude is working in a new worktree, on ${r.worktree.branch}`, 5000);
+      drafts.clear('_new');
       location.hash = `#/s/${r.sessionId}`;
     } catch (x) { err.textContent = x.message; go.disabled = false; }
   } }, 'Start session');
