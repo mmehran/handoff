@@ -51,6 +51,9 @@ It's a small Node.js server with no npm dependencies. It listens on `127.0.0.1` 
 - **How full a chat's context is.** A meter under each chat's header, with a Compact now button.
 - **Scheduled prompts.** "Every weekday at 9: run the tests and tell me what failed", with Claude's reply sent to WhatsApp and your phone. See [Scheduled prompts](docs/schedules.md).
 - **Teammates.** Invite someone who can only look, or look and approve tools and answer Claude's questions. Each person's actions are in the audit log. See [Teammates](docs/team.md).
+- **Approve laptop chats from your phone.** When you're away, a Claude Desktop or terminal chat's permission dialog comes to your phone instead (app, notification buttons or WhatsApp); touch the laptop and it asks there again. See [Laptop](docs/laptop.md).
+- **Self-repair.** The WhatsApp sender is restarted when it stops, and you're told when Handoff was unreachable and came back.
+- **Drafts and photo markup.** Unsent messages stay with each chat; draw arrows, boxes and text on a screenshot before sending it.
 - **Laptop status and keep awake.** Battery, how soon the computer would sleep by itself and what the lid does. Keep it awake while Claude works (and 10 minutes after, for your reply), always, or not at all, without changing any power setting. See [Laptop](docs/laptop.md).
 - **Organise and share.** Rename, pin, tag and archive chats (in Handoff only; Claude's files are never changed). Export a chat as Markdown or PDF, or share a read-only link that expires after an hour, a day, a week or a month. See [Organise, export and share](docs/organise.md).
 - **Search every chat.** One search box finds words in all your prompts and Claude's replies, across every project; each session can be searched on its own, and a hit opens in context.
