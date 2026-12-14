@@ -1284,6 +1284,121 @@ async function shrinkPhoto(file) {
   const url = c.toDataURL('image/jpeg', 0.85);
   return { media_type: 'image/jpeg', data: url.slice(url.indexOf(',') + 1), preview: url };
 }
+// ---------- marking up a photo ----------
+// Tap a photo waiting to be sent to draw on it: pen, arrow, box, circle and text, in a few colours,
+// with undo. The marks are kept with the photo (and its original), so opening it again lets you
+// carry on or undo; the photo sent is the original with the marks drawn in.
+const MARK_COLORS = ['#ff3b30', '#ffcc00', '#34c759', '#0a84ff', '#ffffff', '#111111'];
+const MARK_TOOLS = [['pen', '✏️', 'Pen'], ['arrow', '↗', 'Arrow'], ['box', '▭', 'Box'], ['circle', '◯', 'Circle'], ['text', 'T', 'Text']];
+const loadImage = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+function drawMark(g, m, scale) {
+  const w = m.w * scale;
+  g.strokeStyle = g.fillStyle = m.color; g.lineWidth = w; g.lineCap = g.lineJoin = 'round';
+  // a thin dark edge under light colours (and a light one under black) keeps marks visible on any picture
+  g.shadowColor = m.color === '#111111' ? 'rgba(255,255,255,.7)' : 'rgba(0,0,0,.45)'; g.shadowBlur = w * 0.8;
+  const [a, b] = [m.pts[0], m.pts[m.pts.length - 1]];
+  if (m.tool === 'pen') {
+    g.beginPath(); g.moveTo(a[0], a[1]);
+    for (const p of m.pts.slice(1)) g.lineTo(p[0], p[1]);
+    if (m.pts.length === 1) g.lineTo(a[0] + 0.1, a[1]);
+    g.stroke();
+  } else if (m.tool === 'arrow') {
+    const ang = Math.atan2(b[1] - a[1], b[0] - a[0]), head = Math.max(w * 4, 14 * scale);
+    g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke();
+    g.beginPath(); g.moveTo(b[0], b[1]);
+    g.lineTo(b[0] - head * Math.cos(ang - 0.45), b[1] - head * Math.sin(ang - 0.45));
+    g.lineTo(b[0] - head * Math.cos(ang + 0.45), b[1] - head * Math.sin(ang + 0.45));
+    g.closePath(); g.fill();
+  } else if (m.tool === 'box') {
+    g.strokeRect(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]));
+  } else if (m.tool === 'circle') {
+    g.beginPath();
+    g.ellipse((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.abs(b[0] - a[0]) / 2 || 1, Math.abs(b[1] - a[1]) / 2 || 1, 0, 0, Math.PI * 2);
+    g.stroke();
+  } else if (m.tool === 'text') {
+    g.font = `700 ${Math.round(w * 6)}px system-ui, sans-serif`; g.textBaseline = 'top';
+    m.text.split('\n').forEach((line, i) => g.fillText(line, a[0], a[1] + i * w * 7));
+  }
+  g.shadowBlur = 0;
+}
+// Opens the editor for one photo ({preview, base?, marks?}); onDone gets the new photo, or nothing if cancelled
+async function markupPhoto(photo, onDone) {
+  const img = await loadImage(photo.base || photo.preview);
+  const W = img.naturalWidth, H = img.naturalHeight, scale = Math.max(W, H) / 800;
+  const marks = (photo.marks || []).slice();
+  let tool = store.get('markTool', 'arrow'), color = store.get('markColor', MARK_COLORS[0]), cur = null;
+  const canvas = h('canvas', { class: 'markup-canvas', width: W, height: H, 'aria-label': 'Photo to draw on' });
+  const g = canvas.getContext('2d');
+  const paint = () => { g.drawImage(img, 0, 0, W, H); for (const m of marks) drawMark(g, m, 1); if (cur) drawMark(g, cur, 1); undo.disabled = !marks.length; };
+  const at = e => { const r = canvas.getBoundingClientRect(); return [Math.round((e.clientX - r.left) * W / r.width), Math.round((e.clientY - r.top) * H / r.height)]; };
+  canvas.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    const p = at(e), w = Math.max(3, Math.round(6 * scale));
+    if (tool === 'text') {
+      const text = prompt('Text to add');
+      if (text && text.trim()) { marks.push({ tool, color, w, pts: [p], text: text.trim() }); paint(); }
+      return;
+    }
+    canvas.setPointerCapture(e.pointerId);
+    cur = { tool, color, w, pts: [p] }; paint();
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!cur) return;
+    const p = at(e);
+    if (cur.tool === 'pen') cur.pts.push(p); else cur.pts[1] = p;
+    paint();
+  });
+  const end = () => {
+    if (!cur) return;
+    const [a, b] = [cur.pts[0], cur.pts[cur.pts.length - 1]];
+    if (cur.tool === 'pen' || Math.hypot(b[0] - a[0], b[1] - a[1]) > 4 * scale) marks.push(cur); // a tap is not a box
+    cur = null; paint();
+  };
+  canvas.addEventListener('pointerup', end);
+  canvas.addEventListener('pointercancel', end);
+
+  const toolBtns = MARK_TOOLS.map(([t, icon, label]) => h('button', { class: 'mk-tool', type: 'button', title: label, 'aria-label': label, onclick: () => { tool = t; store.set('markTool', t); sync(); } }, icon));
+  const colorBtns = MARK_COLORS.map(c => {
+    const b = h('button', { class: 'mk-color', type: 'button', title: c, 'aria-label': `Colour ${c}`, onclick: () => { color = c; store.set('markColor', c); sync(); } });
+    b.style.background = c; // set in script: the page's security policy blocks style attributes
+    return b;
+  });
+  const sync = () => {
+    toolBtns.forEach((b, i) => b.setAttribute('aria-pressed', MARK_TOOLS[i][0] === tool));
+    colorBtns.forEach((b, i) => b.setAttribute('aria-pressed', MARK_COLORS[i] === color));
+  };
+  const undo = h('button', { class: 'btn sm', type: 'button', onclick: () => { marks.pop(); paint(); } }, '↶ Undo');
+  const clearAll = h('button', { class: 'btn sm', type: 'button', onclick: () => { if (marks.length && confirm('Remove all the marks?')) { marks.length = 0; paint(); } } }, 'Clear');
+  const onKey = e => {
+    if (e.key === 'Escape') close();
+    if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); marks.pop(); paint(); }
+  };
+  const done = h('button', { class: 'btn primary', type: 'button', onclick: () => {
+    close();
+    if (!marks.length) return onDone({ media_type: 'image/jpeg', data: (photo.base || photo.preview).split(',')[1], preview: photo.base || photo.preview });
+    const url = canvas.toDataURL('image/jpeg', 0.88);
+    onDone({ media_type: 'image/jpeg', data: url.slice(url.indexOf(',') + 1), preview: url, base: photo.base || photo.preview, marks });
+  } }, 'Done');
+  const overlay = h('div', { class: 'overlay markup' },
+    h('div', { class: 'markup-sheet', role: 'dialog', 'aria-label': 'Mark up the photo' },
+      h('div', { class: 'row' }, h('b', {}, 'Mark up'), h('span', { class: 'grow' }), undo, clearAll,
+        h('button', { class: 'btn sm', type: 'button', onclick: () => close() }, 'Cancel'), done),
+      h('div', { class: 'markup-stage' }, canvas),
+      h('div', { class: 'row markup-tools' }, ...toolBtns, h('span', { class: 'grow' }), ...colorBtns)));
+  // as big as the space allows (small screenshots are scaled up too), keeping the shape
+  const stage = overlay.querySelector('.markup-stage');
+  const fit = () => {
+    const k = Math.min(stage.clientWidth / W, stage.clientHeight / H);
+    canvas.style.width = Math.floor(W * k) + 'px'; canvas.style.height = Math.floor(H * k) + 'px';
+  };
+  const ro = new ResizeObserver(fit);
+  const close = () => { ro.disconnect(); overlay.remove(); removeEventListener('keydown', onKey); };
+  document.body.append(overlay);
+  ro.observe(stage);
+  addEventListener('keydown', onKey);
+  sync(); paint();
+}
+
 function photoPicker({ onChange } = {}) {
   const photos = [];
   const input = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
@@ -1292,7 +1407,10 @@ function photoPicker({ onChange } = {}) {
   const badge = n => n ? h('span', { class: 'count' }, n) : null;
   const render = () => {
     strip.hidden = !photos.length;
-    strip.replaceChildren(...photos.map((p, i) => h('div', { class: 'photo' }, h('img', { src: p.preview, alt: 'Photo to send' }),
+    strip.replaceChildren(...photos.map((p, i) => h('div', { class: 'photo' },
+      h('button', { class: 'photo-edit', type: 'button', title: 'Draw on this photo', 'aria-label': 'Draw on this photo',
+        onclick: () => markupPhoto(p, np => { photos[i] = np; render(); }) },
+        h('img', { src: p.preview, alt: 'Photo to send' }), h('span', { class: 'pen' }, '✏️')),
       h('button', { class: 'icon', type: 'button', 'aria-label': 'Remove this photo', onclick: () => { photos.splice(i, 1); render(); } }, '×'))));
     button.replaceChildren('📷', ...[badge(photos.length)].filter(Boolean));
     onChange?.(photos.slice());
