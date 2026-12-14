@@ -5,6 +5,8 @@
 ### Added
 - **Drafts**: a message you typed but didn't send (text and photos) stays with its chat on this device and is back when you return; chats with one show a ✎ draft badge. The New session page keeps its prompt too. Drafts are cleared once sent and dropped after 30 days.
 - **Mark up photos before sending**: tap a photo waiting to be sent (✏️) to draw on it with a pen, arrow, box, circle or text, in six colours, with undo. Open it again to carry on or undo; the original is kept until you send.
+- **Approve Desktop and terminal chats from your phone** (Laptop page): a Claude Code `PermissionRequest` hook, added with one tap, sends a chat's permission dialog to Handoff when you're away from the laptop (or always): answer it in the app, from the notification or on WhatsApp. Touch the laptop, or leave it unanswered for 9 minutes, and the laptop asks as usual. See docs/laptop.md.
+- Answering from a notification's **Allow / Deny** now shows "✓ Allowed" or "✕ Denied" for a moment (or "Already answered"), instead of nothing or opening the app.
 
 ## 1.7.0 (2026-12-10)
 

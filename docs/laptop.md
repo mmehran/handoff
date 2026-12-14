@@ -28,3 +28,33 @@ sleeps; the page says what the lid does. To keep working with the lid closed, ch
 lid" in the computer's power settings yourself.
 
 Sleep timers and the lid are read on Windows. On macOS and Linux the page shows the battery only.
+
+## Approvals from Desktop and terminal chats
+
+A chat open in Claude Desktop or a terminal stops at a permission dialog ("Allow Bash?") until someone
+at the laptop answers. Handoff can send that question to your phone instead: it shows in Handoff like
+its own approvals, with **Allow** / **Deny** on the notification itself and on WhatsApp ("yes" / "no").
+
+On the Laptop page (tap the battery on the home page):
+
+1. **Add hook** (once). Handoff adds a `PermissionRequest` hook to `~/.claude/settings.json`, keeping
+   everything else in the file and a copy of it as `settings.json.handoff-backup`. Chats started after
+   that use it; restart chats that were already open. **Remove hook** takes it out again.
+2. Pick when to ask on the phone:
+
+| | |
+|---|---|
+| **Off** | The laptop asks, as usual. |
+| **When I'm away** | Only when nobody has touched the keyboard or mouse for a while (1 to 30 minutes, 3 by default) or the laptop is locked. |
+| **Always** | Every time, until you touch the laptop. |
+
+Nothing is decided without you. If you come back to the laptop (a key press or mouse move) while a
+question waits on the phone, or nobody answers within 9 minutes, the hook lets go and the laptop shows
+its own dialog. If Handoff isn't running the hook does nothing. Multiple-choice questions stay on the
+laptop, and "Allow all edits" is offered only for Handoff's own runs.
+
+How it works: Claude Code runs `scripts/permission-hook.js` just before it would show a dialog. The
+script asks the Handoff server on `127.0.0.1` with a secret kept in `data/hook.json` (readable by you
+only; the address refuses anything coming through the tunnel) and prints Claude Code's decision when
+you answer. Handoff's own runs are skipped: they already ask through Handoff. "Away" is told from
+Windows' last-input time; on macOS and Linux use **Always**.

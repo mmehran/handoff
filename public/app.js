@@ -791,9 +791,39 @@ const KEEP = [
   ['working', 'While Claude works', 'Awake while any session is busy or waiting for you, and 10 minutes after.'],
   ['always', 'Always', 'Awake until you turn this off.']
 ];
+// Permission dialogs of Claude Desktop and terminal chats, answered here (through a Claude Code hook)
+const DESK = [
+  ['off', 'Off', 'The laptop asks, as usual.'],
+  ['away', 'When I’m away', 'When nobody has touched the laptop for a while (or it is locked).'],
+  ['always', 'Always', 'Every time, until you touch the laptop.']
+];
+function deskCard(v, rerender) {
+  const set = async b => { try { rerender(await api('POST', '/api/desk-approvals', b)); } catch (x) { toast(x.message); } };
+  const hook = async what => {
+    if (what === 'uninstall' && !confirm('Remove Handoff’s hook from Claude Code? Laptop chats will ask only on the laptop.')) return;
+    try { rerender(await api('POST', `/api/desk-approvals/${what}`)); toast(what === 'install' ? 'Added. Chats started from now on use it (restart open ones).' : 'Removed', 5000); }
+    catch (x) { toast(x.message); }
+  };
+  const away = h('select', { 'aria-label': 'Away after', onchange: e => set({ awayMinutes: Number(e.target.value) }) },
+    ...v.awayChoices.map(m => h('option', { value: m, selected: m === v.awayMinutes ? '' : null }, `${m} min`)));
+  return [
+    h('div', { class: 'label' }, 'Approvals from Desktop and terminal chats'),
+    h('div', { class: 'small muted wrap' }, 'When a chat open on the laptop asks to run a command or edit a file, ask here instead (with the notification’s Allow / Deny and WhatsApp). Touch the laptop and it asks there again; nothing is decided without you.'),
+    h('div', { class: 'list' }, ...DESK.map(([mode, label, text]) => h('button', { class: 'card keep' + (v.mode === mode ? ' on' : ''), 'aria-pressed': String(v.mode === mode), onclick: () => set({ mode }) },
+      h('div', { class: 't' }, (v.mode === mode ? '● ' : '○ ') + label), h('div', { class: 's wrap' }, text)))),
+    v.mode === 'away' ? h('label', { class: 'row small' }, 'Away after', away, 'without a key press or mouse move') : null,
+    h('div', { class: 'card' },
+      h('div', { class: 't' }, v.installed ? '✅ Hook added to Claude Code' : '⚪ Hook not added yet'),
+      h('div', { class: 's wrap' }, v.installed ? `In ${v.settingsFile}. Chats started after it was added use it.` : `Adds Handoff’s PermissionRequest hook to ${v.settingsFile} (a backup of the file is kept). Needed once.`),
+      h('div', { class: 'row' }, h('button', { class: 'btn sm' + (v.installed ? '' : ' primary'), onclick: () => hook(v.installed ? 'uninstall' : 'install') }, v.installed ? 'Remove hook' : 'Add hook')))
+  ];
+}
 async function showLaptop() {
   const body = h('div', { class: 'list laptop' }, h('div', { class: 'muted small' }, 'Asking the computer…'));
-  openSheet('Laptop', body);
+  const deskBox = h('div', { class: 'list' });
+  openSheet('Laptop', body, deskBox);
+  const renderDesk = v => deskBox.replaceChildren(...deskCard(v, renderDesk).filter(Boolean));
+  api('GET', '/api/desk-approvals').then(renderDesk).catch(() => {});
   const render = s => {
     const k = s.keepAwake, sl = s.sleep;
     const sleepText = !sl ? null
@@ -1184,7 +1214,8 @@ function planActions(p, done) {
 function renderPerms() {
   window.dispatchEvent(new Event('handoff-perms')); // an open chat updates its plan card
   const ps = $('#perm-sheet');
-  const items = [...state.perms.values()];
+  // a laptop chat's dialog is the owner's to answer, so teammates don't see it
+  const items = [...state.perms.values()].filter(p => !(state.me?.user && p.where === 'laptop'));
   const ids = items.map(p => p.id).join(',');
   if (ids === renderPerms.shown && ps.dataset.kind === 'perms') return; // unchanged: keep buttons stable under the finger
   renderPerms.shown = ids;
@@ -1207,10 +1238,11 @@ function renderPerms() {
       h('div', { class: 'row' }, h('b', {}, `Allow ${p.tool}?`), h('span', { class: 'grow' }),
         h('a', { href: `#/s/${p.sessionId}`, class: 'small muted' }, 'open session')),
       h('div', { class: 'small muted mono' }, p.cwd), apiChip(p.via),
+      p.where === 'laptop' ? h('div', { class: 'small muted' }, '💻 From a chat open on the laptop. Touching the laptop moves this question back there.') : null,
       h('pre', { text: p.input }),
       h('div', { class: 'row' },
         h('button', { class: 'btn ok', onclick: () => decide(true) }, 'Allow'),
-        p.tool && /^(Edit|Write|MultiEdit|NotebookEdit)$/.test(p.tool) ? h('button', { class: 'btn', onclick: () => decide(true, 'acceptEdits') }, 'Allow all edits') : null,
+        p.where !== 'laptop' && p.tool && /^(Edit|Write|MultiEdit|NotebookEdit)$/.test(p.tool) ? h('button', { class: 'btn', onclick: () => decide(true, 'acceptEdits') }, 'Allow all edits') : null,
         h('button', { class: 'btn danger', onclick: () => decide(false) }, 'Deny')));
   }));
   ps.hidden = false;

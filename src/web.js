@@ -570,6 +570,34 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
     json(res, 200, await core.laptop.status());
   });
 
+  // ---------- permission dialogs of laptop chats, answered on the phone ----------
+  route('GET', /^\/api\/desk-approvals$/, (req, res) => json(res, 200, core.desk.view()));
+  route('POST', /^\/api\/desk-approvals$/, async (req, res, ctx) => {
+    const b = await readJson(req);
+    const v = core.desk.set({ mode: b.mode, awayMinutes: b.awayMinutes });
+    audit(ctx.ip, 'desk_approvals', { mode: v.mode, awayMinutes: v.awayMinutes });
+    json(res, 200, v);
+  });
+  route('POST', /^\/api\/desk-approvals\/(install|uninstall)$/, (req, res, ctx, m) => {
+    const v = m[1] === 'install' ? core.desk.install() : core.desk.uninstall();
+    audit(ctx.ip, `desk_hook_${m[1]}`, {});
+    json(res, 200, v);
+  });
+  // the hook itself (scripts/permission-hook.js): from this computer only, with the secret in
+  // data/hook.json; waits for your answer (or lets go, and the laptop asks)
+  route('POST', /^\/api\/hook\/permission$/, async (req, res) => {
+    const local = /^(127\.|::1$|::ffff:127\.)/.test(req.socket.remoteAddress || '');
+    const viaTunnel = req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'];
+    if (!local || viaTunnel || !core.desk.tokenOk(req.headers['x-hook-token'])) return json(res, 403, { error: 'forbidden' });
+    const b = await readJson(req, 4 * 1024 * 1024); // a Write can carry a whole file
+    let gone = null, done = false;
+    res.on('close', () => { if (!done) gone?.(); });
+    const decision = await core.desk.ask(b, release => { gone = release; });
+    done = true;
+    if (decision) audit('laptop', 'permission', { via: 'hook', sessionId: b.session_id, tool: b.tool_name, allow: decision.behavior === 'allow' });
+    if (!res.destroyed) json(res, 200, { decision });
+  }, { public: true });
+
   // ---------- usage: tokens, estimated cost and the plan's limits ----------
   route('GET', /^\/api\/usage$/, async (req, res, ctx) => {
     const days = [1, 7, 30, 90].includes(Number(ctx.url.searchParams.get('days'))) ? Number(ctx.url.searchParams.get('days')) : 30;
@@ -742,6 +770,8 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
 
   route('POST', /^\/api\/permissions\/([A-Za-z0-9_-]{6,40})$/, async (req, res, ctx, m) => {
     const b = await readJson(req);
+    // a laptop chat's dialog (through the hook) is the owner's own Claude: teammates can't answer it
+    if (ctx.user && runner.permissions.get(m[1])?.external) return json(res, 403, { error: 'Only the owner can answer for a chat open on the laptop.' });
     const ok = runner.decide(m[1], { allow: !!b.allow, message: b.message, alwaysMode: b.alwaysMode });
     audit(ctx.ip, 'permission', { id: m[1], allow: !!b.allow, alwaysMode: b.alwaysMode });
     json(res, ok ? 200 : 404, ok ? { ok } : { error: 'request no longer pending' });

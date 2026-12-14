@@ -413,9 +413,39 @@ export class Runner extends EventEmitter {
     this.emitRun(run);
   }
 
+  // A permission asked for by a chat Handoff didn't start (Claude Desktop or a terminal, through
+  // Handoff's PermissionRequest hook): listed and answered like our own, but the answer goes to
+  // `answer` ({allow, message}, or null to hand it back to the laptop) instead of a run.
+  addExternal(pub, answer, timeoutMs) {
+    const id = crypto.randomBytes(9).toString('base64url');
+    const full = { ...pub, id, createdAt: Date.now(), where: 'laptop' };
+    const timer = setTimeout(() => this.release(id), timeoutMs);
+    timer.unref?.();
+    this.permissions.set(id, { external: answer, public: full, timer });
+    this.emit('permission', full);
+    return id;
+  }
+  // stop waiting for the phone: the laptop shows its own dialog
+  release(id) {
+    const p = this.permissions.get(id);
+    if (!p?.external) return false;
+    clearTimeout(p.timer);
+    this.permissions.delete(id);
+    p.external(null);
+    this.emit('permission_resolved', { id, allow: false, released: true, sessionId: p.public.sessionId });
+    return true;
+  }
+
   decide(id, { allow, message, alwaysMode }) {
     const p = this.permissions.get(id);
     if (!p) return false;
+    if (p.external) {
+      clearTimeout(p.timer);
+      this.permissions.delete(id);
+      p.external({ allow: !!allow, message: allow ? '' : String(message || 'Denied from your phone').slice(0, 1000) });
+      this.emit('permission_resolved', { id, allow: !!allow, sessionId: p.public.sessionId });
+      return true;
+    }
     clearTimeout(p.timer);
     this.permissions.delete(id);
     p.run.pending.delete(id);
@@ -550,6 +580,9 @@ function cleanEnv() {
         !/^CLAUDE_CODE_(OAUTH_TOKEN|USE_BEDROCK|USE_VERTEX|GIT_BASH_PATH)$/.test(k)) continue;
     env[k] = v;
   }
+  // marks Claude Code started by Handoff, so Handoff's permission hook (for laptop chats) stays out
+  // of the way: our own runs already ask through Handoff
+  env.HANDOFF_RUN = '1';
   return env;
 }
 

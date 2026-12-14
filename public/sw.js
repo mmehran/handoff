@@ -38,17 +38,24 @@ self.addEventListener('notificationclick', e => {
   const data = e.notification.data || {};
   const url = new URL(data.url || '/', self.location.origin).href;
   if ((e.action === 'allow' || e.action === 'deny') && data.permission) {
-    // Allow / Deny on the notification: answer without opening the app. If that can't be done
-    // (signed out, already answered, offline), open the chat instead.
+    // Allow / Deny on the notification: answer without opening the app, and say so for a moment.
+    // Already answered (elsewhere, or handed back to the laptop): say that. Anything else (signed
+    // out, offline): open the chat instead.
     e.waitUntil((async () => {
+      let r;
       try {
-        const r = await fetch(`/api/permissions/${encodeURIComponent(data.permission)}`, {
+        r = await fetch(`/api/permissions/${encodeURIComponent(data.permission)}`, {
           method: 'POST', credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', 'X-Handoff': '1' },
           body: JSON.stringify({ allow: e.action === 'allow' })
         });
-        if (!r.ok) throw new Error(String(r.status));
       } catch { return openPage(url); }
+      if (!r.ok && r.status !== 404) return openPage(url);
+      const title = r.status === 404 ? 'Already answered' : e.action === 'allow' ? '✓ Allowed' : '✕ Denied';
+      const tag = e.notification.tag || 'handoff-answer';
+      await self.registration.showNotification(title, { body: e.notification.body, tag, icon: '/icon-192.png', badge: '/badge-96.png', silent: true, data: { url: data.url } });
+      await new Promise(res => setTimeout(res, 4000));
+      for (const n of await self.registration.getNotifications({ tag })) if (n.title === title) n.close();
     })());
     return;
   }

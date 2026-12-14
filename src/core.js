@@ -24,6 +24,7 @@ import { Schedules } from './schedules.js';
 import { Team, who } from './team.js';
 import { PromptQueue } from './queue.js';
 import { Laptop } from './laptop.js';
+import { DeskApprovals } from './desk-approvals.js';
 
 export function createCore(cfg, { claudePath, log = console.log } = {}) {
   const store = new Store(cfg);
@@ -138,6 +139,9 @@ export function createCore(cfg, { claudePath, log = console.log } = {}) {
     isWorking: async () => runner.list().some(r => r.status !== 'idle') || (await store.liveSessions()).some(l => l.status !== 'idle')
   });
 
+  // permission dialogs of Claude Desktop and terminal chats, answered on the phone (through a hook)
+  const desk = new DeskApprovals({ dataDir: DATA_DIR, claudeHome: cfg.claudeHome, runner, idle: cfg.deskIdle || (() => laptop.idleMs()), log, ...(cfg.deskTiming || {}) });
+
   // Usage page: tokens and cost from the transcripts, and the plan's limits as Claude Code reports them
   // on every run Handoff drives
   const usage = new Usage({ store, dataDir: DATA_DIR, log });
@@ -158,6 +162,6 @@ export function createCore(cfg, { claudePath, log = console.log } = {}) {
   const usageTimer = cfg.web ? setTimeout(() => usage.update().then(() => guard.refreshCost()).catch(e => log(`[usage] ${e.message}`)), 30e3) : null;
   usageTimer?.unref?.();
 
-  const stop = () => { clearTimeout(searchTimer); clearTimeout(usageTimer); clearTimeout(costSoon); guard.stop(); schedules.stop(); queue.stop(); laptop.stop(); runner.shutdown(); notifier.stop(); keys.flush(); };
-  return { cfg, store, runner, push, notifier, events, audit, answerQuestion, files, activity, folderPicker, search, keys, usage, limits, guard, contextWindows, schedules, team, queue, laptop, stop, log };
+  const stop = () => { clearTimeout(searchTimer); clearTimeout(usageTimer); clearTimeout(costSoon); guard.stop(); schedules.stop(); queue.stop(); desk.stop(); laptop.stop(); runner.shutdown(); notifier.stop(); keys.flush(); };
+  return { cfg, store, runner, push, notifier, events, audit, answerQuestion, files, activity, folderPicker, search, keys, usage, limits, guard, contextWindows, schedules, team, queue, laptop, desk, stop, log };
 }

@@ -37,6 +37,12 @@ $lid = @(& $idx SUB_BUTTONS LIDACTION)
 } | ConvertTo-Json -Compress
 `;
 
+// just how long since the last key press or mouse move (also grows while the screen is locked)
+const PS_IDLE = String.raw`
+Add-Type -Name Idle -Namespace Handoff -MemberDefinition '[StructLayout(LayoutKind.Sequential)] public struct LII { public uint cbSize; public uint dwTime; } [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LII p); public static uint Ms() { LII l = new LII(); l.cbSize = 8; GetLastInputInfo(ref l); return (uint)Environment.TickCount - l.dwTime; }'
+[Handoff.Idle]::Ms()
+`;
+
 const PS_AWAKE = parent => String.raw`
 $parent = ${parent}
 Add-Type -Name Power -Namespace Handoff -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);'
@@ -123,6 +129,13 @@ export class Laptop extends EventEmitter {
   }
 
   stop() { clearInterval(this.timer); if (this.helper) this.release(); }
+
+  // milliseconds since you last touched the keyboard or mouse; null where that can't be told
+  async idleMs() {
+    if (this.platform !== 'win32') return null;
+    try { const n = Number((await run('powershell.exe', encoded(PS_IDLE), 10000)).trim()); return Number.isFinite(n) ? n : null; }
+    catch { return null; }
+  }
 
   // battery, sleep timers, lid, and the machine itself; cached for 20 s (PowerShell is slow to start)
   async status() {

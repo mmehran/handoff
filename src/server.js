@@ -49,7 +49,11 @@ export function createServer(cfg, { claudePath, log = console.log, core = create
   });
   server.requestTimeout = 0; // SSE streams are long-lived
   server.headersTimeout = 20e3;
-  server.on('listening', () => { if (preview) preview.ownPort = server.address()?.port || 0; });
+  server.on('listening', () => {
+    const port = server.address()?.port || 0;
+    if (preview) preview.ownPort = port;
+    core.desk.listening(port); // where Handoff's permission hook finds us
+  });
   // WebSockets are only used by previewed apps (live reload)
   server.on('upgrade', (req, socket, head) => {
     if (preview?.isPreviewHost(req)) return preview.upgrade(req, socket, head);

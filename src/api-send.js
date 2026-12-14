@@ -374,7 +374,8 @@ export function addSending(api, core) {
 
   // ---------- approvals and questions ----------
   route('GET', '/approvals', 'approve', (req, res, ctx) => {
-    const list = runner.pendingPermissions().filter(p => inScope(ctx.key, p.cwd)).map(p => {
+    // laptop chats' dialogs (through the hook) are the owner's to answer, not a key's
+    const list = runner.pendingPermissions().filter(p => p.where !== 'laptop' && inScope(ctx.key, p.cwd)).map(p => {
       const t = [...turns.turns.values()].find(x => x.pending?.id === p.id && x.keyId === ctx.key.id);
       return { ...p, turnId: t?.id || null, webUrl: api.webUrl(p.sessionId) };
     });
@@ -383,7 +384,7 @@ export function addSending(api, core) {
   route('POST', '/approvals/([A-Za-z0-9_-]{6,40})', 'approve', async (req, res, ctx, m) => {
     const b = await readBody(req);
     const p = runner.permissions.get(m[1]);
-    if (!p || !inScope(ctx.key, p.run.cwd)) throw apiErr(404, 'approval_not_found', 'No such request (or it was already answered).');
+    if (!p || p.external || !inScope(ctx.key, p.run.cwd)) throw apiErr(404, 'approval_not_found', 'No such request (or it was already answered).');
     let alwaysMode = b.alwaysMode ? runner.normalizeMode(b.alwaysMode) : undefined;
     if (alwaysMode && (!ctx.key.modes.includes(alwaysMode) || alwaysMode === 'bypassPermissions')) throw apiErr(403, 'mode_not_allowed', `This key may switch to these modes: ${ctx.key.modes.filter(x => x !== 'bypassPermissions').join(', ')}.`);
     const ok = runner.decide(m[1], { allow: !!b.allow, message: b.message || 'Denied through the API', alwaysMode });
