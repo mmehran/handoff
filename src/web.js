@@ -598,6 +598,14 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
     if (!res.destroyed) json(res, 200, { decision });
   }, { public: true });
 
+  // ---------- self-repair (tunnel, WhatsApp sender) ----------
+  route('GET', /^\/api\/repairs$/, (req, res) => json(res, 200, core.repairs.view()));
+  route('POST', /^\/api\/repairs$/, async (req, res, ctx) => {
+    const b = await readJson(req);
+    audit(ctx.ip, 'self_repair', { enabled: !!b.enabled });
+    json(res, 200, core.repairs.set({ enabled: b.enabled }));
+  });
+
   // ---------- usage: tokens, estimated cost and the plan's limits ----------
   route('GET', /^\/api\/usage$/, async (req, res, ctx) => {
     const days = [1, 7, 30, 90].includes(Number(ctx.url.searchParams.get('days'))) ? Number(ctx.url.searchParams.get('days')) : 30;

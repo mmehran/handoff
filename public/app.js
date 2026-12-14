@@ -818,12 +818,33 @@ function deskCard(v, rerender) {
       h('div', { class: 'row' }, h('button', { class: 'btn sm' + (v.installed ? '' : ' primary'), onclick: () => hook(v.installed ? 'uninstall' : 'install') }, v.installed ? 'Remove hook' : 'Add hook')))
   ];
 }
+// Self-repair: the WhatsApp sender restarted when it stops, tunnel outages reported; what it did lately
+const WA_PROBLEM = { 'not-running': 'the sender isn’t running', offline: 'the sender can’t reach WhatsApp', unlinked: 'the sending phone is unlinked (scan the QR again)' };
+function repairCard(v, rerender) {
+  const sw = h('input', { type: 'checkbox', 'aria-label': 'Self-repair' });
+  sw.checked = v.enabled;
+  sw.addEventListener('change', async () => { try { rerender(await api('POST', '/api/repairs', { enabled: sw.checked })); } catch (x) { toast(x.message); sw.checked = !sw.checked; } });
+  const now = [
+    v.tunnel?.down ? `⚠️ Handoff unreachable since ${ago(v.tunnel.since)}${v.tunnel.why ? ` (${v.tunnel.why})` : ''}` : null,
+    v.whatsapp?.problem ? `⚠️ WhatsApp alerts down: ${WA_PROBLEM[v.whatsapp.problem] || v.whatsapp.problem}` : null
+  ].filter(Boolean);
+  return [
+    h('div', { class: 'label' }, 'Self-repair'),
+    h('label', { class: 'row card' }, sw, h('span', { class: 'grow wrap' }, h('b', {}, 'Fix the tunnel and WhatsApp by themselves'), h('div', { class: 'small muted' }, 'Restarts the WhatsApp sender (and Docker) when it stops, and tells you when Handoff was unreachable and came back.'))),
+    ...now.map(t => h('div', { class: 'notice' }, t)),
+    v.history.length ? h('div', { class: 'list' }, ...v.history.map(e => h('div', { class: 'card' },
+      h('div', { class: 't' }, `${e.ok ? '🔧' : '⚠️'} ${e.what === 'tunnel' ? 'Tunnel' : 'WhatsApp'}`, h('span', { class: 'muted small' }, ` · ${ago(e.at)}`)),
+      h('div', { class: 's wrap' }, e.text)))) : h('div', { class: 'small muted' }, 'Nothing needed fixing yet.')
+  ];
+}
 async function showLaptop() {
   const body = h('div', { class: 'list laptop' }, h('div', { class: 'muted small' }, 'Asking the computer…'));
-  const deskBox = h('div', { class: 'list' });
-  openSheet('Laptop', body, deskBox);
+  const deskBox = h('div', { class: 'list' }), repairBox = h('div', { class: 'list' });
+  openSheet('Laptop', h('div', { class: 'list' }, body, deskBox, repairBox)); // one scrolling list
   const renderDesk = v => deskBox.replaceChildren(...deskCard(v, renderDesk).filter(Boolean));
   api('GET', '/api/desk-approvals').then(renderDesk).catch(() => {});
+  const renderRepair = v => repairBox.replaceChildren(...repairCard(v, renderRepair).filter(Boolean));
+  api('GET', '/api/repairs').then(renderRepair).catch(() => {});
   const render = s => {
     const k = s.keepAwake, sl = s.sleep;
     const sleepText = !sl ? null

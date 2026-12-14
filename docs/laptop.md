@@ -58,3 +58,21 @@ script asks the Handoff server on `127.0.0.1` with a secret kept in `data/hook.j
 only; the address refuses anything coming through the tunnel) and prints Claude Code's decision when
 you answer. Handoff's own runs are skipped: they already ask through Handoff. "Away" is told from
 Windows' last-input time; on macOS and Linux use **Always**.
+
+## Self-repair
+
+On by default (Laptop page → Self-repair). Handoff watches its two links to you and fixes what it can:
+
+- **The tunnel** (your own domain). cloudflared is already restarted by its watchdog when it loses
+  Cloudflare or https://your-domain stops reaching this server. When Handoff was unreachable for more
+  than a minute you get "Handoff is reachable again" (how long, why, whether the tunnel was restarted)
+  on WhatsApp and your phone, which both go out from the laptop rather than through the tunnel. Still
+  down after 10 minutes: said once.
+- **The WhatsApp sender** (the `handoff-whatsapp` Docker container). Stopped, or running but cut off
+  from WhatsApp for 2 minutes: the container is started or restarted, and Docker Desktop is started if
+  Docker itself isn't running. Tries again after 5, 15 and 60 minutes, then says it couldn't. When it
+  works again you get a WhatsApp message. An **unlinked** phone can't be fixed by a restart: a phone
+  notification says to scan the QR again (`http://127.0.0.1:7870/qr` on the laptop).
+
+The last repairs are listed on the Laptop page (`data/repairs.json` keeps 30). Only a sender on this
+computer is restarted; with `HANDOFF_WHATSAPP_URL` pointing elsewhere, problems are only reported.

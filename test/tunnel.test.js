@@ -15,7 +15,7 @@ const flush = () => new Promise(r => setImmediate(r));
 
 function start(t) {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
-  const procs = [], logs = [];
+  const procs = [], logs = [], events = [];
   const net = { publicId: 'us' }; // what https://<hostname>/api/health answers; null = unreachable
   const spawnFn = (bin, args) => {
     const p = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), killed: false, args });
@@ -29,10 +29,10 @@ function start(t) {
     if (!net.publicId) throw new TypeError('fetch failed');
     return { json: async () => ({ id: net.publicId }) };
   };
-  const tunnel = startNamedTunnel({ token: 't', hostname: 'h.example.com', port: 1, healthId: 'us', log: l => logs.push(l), bin: 'cloudflared', spawnFn, fetchFn, protocol: t.protocol || 'auto' });
+  const tunnel = startNamedTunnel({ token: 't', hostname: 'h.example.com', port: 1, healthId: 'us', log: l => logs.push(l), bin: 'cloudflared', spawnFn, fetchFn, protocol: t.protocol || 'auto', onEvent: e => events.push(e) });
   t.after(() => tunnel.stop());
   return {
-    procs, logs, net,
+    procs, logs, net, events,
     // timers run every 5s, as on a responsive machine
     async run(ms) { for (let i = 0; i < ms; i += 5e3) { t.mock.timers.tick(5e3); await flush(); } await flush(); },
     // no timer runs for `ms` (asleep, or too busy), then they all catch up at once
@@ -112,4 +112,20 @@ test('the status port is one cloudflared picks, not a fixed one another cloudfla
   await w.run(10e3);
   assert.ok(w.net.readyUrls?.length > 0);
   assert.ok(w.net.readyUrls.every(u => u === 'http://127.0.0.1:50123/ready'));
+});
+
+test('trouble, the restart and getting back are reported once, for the self-repair notices', async t => {
+  const w = start(t);
+  w.procs[0].connect();
+  await w.run(10e3);
+  assert.deepEqual(w.events, []);
+  w.net.publicId = null;
+  await w.pause(10 * 60e3);
+  assert.deepEqual(w.events.map(e => e.type), ['trouble', 'restart']);
+  w.net.publicId = 'us';
+  w.procs[1].connect();
+  await w.run(65e3);
+  assert.deepEqual(w.events.map(e => e.type), ['trouble', 'restart', 'recovered']);
+  await w.run(65e3);
+  assert.equal(w.events.length, 3, 'said once');
 });

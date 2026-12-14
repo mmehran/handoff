@@ -70,7 +70,7 @@ export async function start({ web, logName = 'server.log' } = {}) {
     if (tunnelKind === 'none') return;
     if (cfg.web && !cfg.totpEnabled) console.warn('WARNING: exposing to the internet without 2FA. Strongly consider enabling it (npm run setup).');
     tunnel = tunnelKind === 'cloudflare'
-      ? startNamedTunnel({ token: cfg.tunnelToken, hostname: cfg.publicHostname, port: cfg.port, healthId, log: console.log, protocol: cfg.tunnelProtocol })
+      ? startNamedTunnel({ token: cfg.tunnelToken, hostname: cfg.publicHostname, port: cfg.port, healthId, log: console.log, protocol: cfg.tunnelProtocol, onEvent: e => core.repairs.tunnelEvent(e) })
       : startTunnel(tunnelKind === 'quick' ? 'cloudflared' : 'ngrok', cfg.port, console.log, { protocol: cfg.tunnelProtocol });
   });
 }

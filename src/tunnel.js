@@ -35,8 +35,12 @@ function which(bin) {
 //  - every 60s fetch https://<hostname>/api/health and check it reaches *this* server; 3 misses -> restart
 //  - protocol 'auto': cloudflared uses QUIC (UDP). Some networks and VPNs break it: connections time out
 //    ("no recent network activity") or never come up. Then use HTTP/2 (TCP) for 6 hours, and try QUIC again.
+// onEvent hears about trouble and repairs ({type: 'trouble'|'restart', why}, then {type: 'recovered'} once
+// https://<hostname> reaches us again), for the self-repair notices.
 // bin, spawnFn and fetchFn are there for tests.
-export function startNamedTunnel({ token, hostname, port, healthId, log, protocol = 'auto', bin = which('cloudflared'), spawnFn = spawn, fetchFn = fetch }) {
+export function startNamedTunnel({ token, hostname, port, healthId, log, protocol = 'auto', bin = which('cloudflared'), spawnFn = spawn, fetchFn = fetch, onEvent = () => {} }) {
+  let troubled = false;
+  const trouble = (type, why) => { troubled = true; try { onEvent({ type, why }); } catch { /* a listener's problem */ } };
   if (!bin) { log('[tunnel] cloudflared not found. Install it: winget install --id Cloudflare.cloudflared'); return null; }
   // cloudflared's status server (/ready) goes on a free port it picks and reports in its log. A fixed port
   // (its default is 20241) clashes with any other cloudflared on this computer, such as one installed as a service.
@@ -75,6 +79,7 @@ export function startNamedTunnel({ token, hostname, port, healthId, log, protoco
           connected = true; grace = GRACE;
           const loc = /location=(\S+)/.exec(line)?.[1] || '?';
           log(`[tunnel] connected to Cloudflare (${loc}) after ${Math.round((Date.now() - startedAt) / 1000)}s`);
+          if (troubled) setTimeout(() => publicCheck(), 5e3).unref?.(); // back? confirm it from outside soon
         } else if (/\bERR\b/.test(line)) {
           log(`[tunnel] ${line.trim().slice(0, 300)}`);
           if (/quic|no recent network activity/i.test(line) && !onHttp2()) {
@@ -98,10 +103,12 @@ export function startNamedTunnel({ token, hostname, port, healthId, log, protoco
       backoff = Date.now() - startedAt > 120e3 ? 5e3 : Math.min(backoff * 2, 60e3);
       nextStart = Date.now() + backoff;
       log(`[tunnel] cloudflared exited (${code}); restarting in ${backoff / 1000}s`);
+      trouble('trouble', `cloudflared stopped (${code})`);
     });
   };
   const restart = (why) => {
     log(`[tunnel] ${why}; restarting cloudflared`);
+    trouble('restart', why);
     const old = proc; proc = null;
     old?.kill();
     nextStart = 0;
@@ -131,7 +138,7 @@ export function startNamedTunnel({ token, hostname, port, healthId, log, protoco
     let ok = false;
     try { ok = (await fetchFn(`http://${metrics}/ready`, { signal: AbortSignal.timeout(3000) })).ok; } catch { /* down */ }
     if (ok) { if (downSince) log('[tunnel] connection back'); downSince = 0; return; }
-    if (!downSince) { downSince = now; log('[tunnel] lost connection to Cloudflare; waiting for cloudflared to reconnect'); }
+    if (!downSince) { downSince = now; log('[tunnel] lost connection to Cloudflare; waiting for cloudflared to reconnect'); trouble('trouble', 'lost connection to Cloudflare'); }
     else if (now - downSince > DOWN_LIMIT) restart(`no connection to Cloudflare for ${DOWN_LIMIT / 1000}s`);
   };
   const publicCheck = async (limit = 3) => {
@@ -143,10 +150,12 @@ export function startNamedTunnel({ token, hostname, port, healthId, log, protoco
       if (j.id !== healthId) throw new Error('reached a different server');
       if (publicFails) log('[tunnel] public check OK again');
       publicFails = 0;
+      if (troubled) { troubled = false; try { onEvent({ type: 'recovered' }); } catch { /* a listener's problem */ } }
     } catch (e) {
       if (stopped || p !== proc) return; // stopped or restarted meanwhile
       publicFails++;
       log(`[tunnel] public check failed (${publicFails}/${limit}): ${e.message}`);
+      trouble('trouble', `https://${hostname} unreachable`);
       if (publicFails >= limit) { publicFails = 0; restart('https://' + hostname + ' unreachable'); }
     }
   };
