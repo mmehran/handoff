@@ -417,6 +417,7 @@ $('#menu').addEventListener('click', () => {
       } }, '💬 Send test WhatsApp') : null,
       h('button', { class: 'btn', onclick: () => { close(); location.hash = '#/usage'; } }, '📊 Usage and limits'),
       h('button', { class: 'btn', onclick: () => { close(); location.hash = '#/schedules'; } }, '⏰ Scheduled prompts'),
+      h('button', { class: 'btn', onclick: () => { close(); showDeskApprovals(); } }, '🔐 Approvals from laptop chats…'),
       h('button', { class: 'btn', onclick: () => { close(); showLaptop(); } }, '💻 Laptop: battery and keep awake…'),
       h('button', { class: 'btn', onclick: () => { close(); showApiSettings(); } }, '🔑 API access…'),
       h('button', { class: 'btn', onclick: () => { close(); showPeople(); } }, '👥 People (teammates)…'),
@@ -839,6 +840,13 @@ function repairCard(v, rerender) {
       h('div', { class: 't' }, `${e.ok ? '🔧' : '⚠️'} ${e.what === 'tunnel' ? 'Tunnel' : 'WhatsApp'}`, h('span', { class: 'muted small' }, ` · ${ago(e.at)}`)),
       h('div', { class: 's wrap' }, e.text)))) : h('div', { class: 'small muted' }, 'Nothing needed fixing yet.')
   ];
+}
+// Menu → Approvals from laptop chats: the same switch as on the Laptop page, on its own
+async function showDeskApprovals() {
+  const box = h('div', { class: 'list' }, h('div', { class: 'muted small' }, 'Loading…'));
+  openSheet('Approvals from laptop chats', box);
+  const render = v => box.replaceChildren(...deskCard(v, render).filter(Boolean).slice(1)); // the sheet's title says it
+  try { render(await api('GET', '/api/desk-approvals')); } catch (x) { box.replaceChildren(h('div', { class: 'empty' }, x.message)); }
 }
 async function showLaptop() {
   const body = h('div', { class: 'list laptop' }, h('div', { class: 'muted small' }, 'Asking the computer…'));
