@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Send a test** on the Laptop page: a made-up approval that shows in Handoff and on your phone and waits for your answer, even while you're using the laptop. Nothing runs, whatever you answer.
+
 ## 1.8.0 (2026-12-14)
 
 ### Added

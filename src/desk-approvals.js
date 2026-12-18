@@ -126,16 +126,18 @@ export class DeskApprovals {
   // ---------- one question from the hook ----------
   // Resolves to {behavior: 'allow'|'deny', message?} or null (the laptop asks as usual). onGone gets
   // a function to call if the hook goes away before an answer.
-  async ask(input, onGone) {
+  async ask(input, onGone, { test = false } = {}) {
     const tool = String(input?.tool_name || '');
     const mode = this.settings.mode;
     // a multiple-choice question is answered on the laptop: a hook can't carry the answer back
-    if (mode === 'off' || !tool || tool === 'AskUserQuestion' || !input.session_id) return null;
-    const idle = await this.idle();
-    if (mode === 'away' && !(idle !== null && idle >= this.settings.awayMinutes * 60e3)) return null;
+    if (!tool || tool === 'AskUserQuestion' || !input.session_id) return null;
+    if (!test && mode === 'off') return null;
+    // a test (Laptop page → Send a test) always goes to the phone and waits, whoever is at the laptop
+    const idle = test ? null : await this.idle();
+    if (!test && mode === 'away' && !(idle !== null && idle >= this.settings.awayMinutes * 60e3)) return null;
     let text = '';
     try { text = JSON.stringify(input.tool_input ?? {}, null, 1); } catch { /* odd input */ }
-    const pub = { sessionId: String(input.session_id), cwd: String(input.cwd || ''), tool, input: text.slice(0, 6000) };
+    const pub = { sessionId: String(input.session_id), cwd: String(input.cwd || ''), tool, input: text.slice(0, 6000), ...(test ? { test: true } : {}) };
     if (tool === 'ExitPlanMode') pub.plan = String(input.tool_input?.plan || '').slice(0, 20000);
     return new Promise(resolve => {
       const id = this.runner.addExternal(pub, answer => {
@@ -148,6 +150,15 @@ export class DeskApprovals {
       this.startPoll();
       onGone?.(() => this.runner.release(id));
       this.log(`[desk] ${tool} in ${pub.sessionId.slice(0, 8)} sent to your phone`);
+    });
+  }
+
+  // Laptop page → Send a test: a made-up request that waits for your answer on the phone (nothing runs)
+  test(sessionId = '00000000-0000-4000-8000-000000000000', cwd = '') {
+    const input = { session_id: sessionId, cwd, tool_name: 'Bash', tool_input: { command: 'echo "hello from Handoff"', description: 'A test from the Laptop page: nothing runs, whatever you answer' } };
+    return this.ask(input, null, { test: true }).then(d => {
+      this.log(`[desk] test answered: ${d ? d.behavior : 'no answer in time'}`);
+      return d;
     });
   }
 

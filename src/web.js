@@ -578,6 +578,10 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
     audit(ctx.ip, 'desk_approvals', { mode: v.mode, awayMinutes: v.awayMinutes });
     json(res, 200, v);
   });
+  route('POST', /^\/api\/desk-approvals\/test$/, (req, res) => {
+    core.desk.test().catch(() => {}); // the answer is logged; the approval shows like any other
+    json(res, 200, { sent: true });
+  });
   route('POST', /^\/api\/desk-approvals\/(install|uninstall)$/, (req, res, ctx, m) => {
     const v = m[1] === 'install' ? core.desk.install() : core.desk.uninstall();
     audit(ctx.ip, `desk_hook_${m[1]}`, {});

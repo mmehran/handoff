@@ -815,7 +815,10 @@ function deskCard(v, rerender) {
     h('div', { class: 'card' },
       h('div', { class: 't' }, v.installed ? '✅ Hook added to Claude Code' : '⚪ Hook not added yet'),
       h('div', { class: 's wrap' }, v.installed ? `In ${v.settingsFile}. Chats started after it was added use it.` : `Adds Handoff’s PermissionRequest hook to ${v.settingsFile} (a backup of the file is kept). Needed once.`),
-      h('div', { class: 'row' }, h('button', { class: 'btn sm' + (v.installed ? '' : ' primary'), onclick: () => hook(v.installed ? 'uninstall' : 'install') }, v.installed ? 'Remove hook' : 'Add hook')))
+      h('div', { class: 'row' }, h('button', { class: 'btn sm' + (v.installed ? '' : ' primary'), onclick: () => hook(v.installed ? 'uninstall' : 'install') }, v.installed ? 'Remove hook' : 'Add hook'),
+        h('button', { class: 'btn sm', title: 'A made-up request: it shows here and on your phone; nothing runs whatever you answer', onclick: async () => {
+          try { await api('POST', '/api/desk-approvals/test'); toast('Test sent: answer it here or from the notification', 4000); } catch (x) { toast(x.message); }
+        } }, 'Send a test')))
   ];
 }
 // Self-repair: the WhatsApp sender restarted when it stops, tunnel outages reported; what it did lately

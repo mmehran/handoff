@@ -159,3 +159,16 @@ test('the hook address takes only the secret, from this computer', async () => {
   assert.equal(ok.status, 200);
   assert.equal(ok.json.decision, null);
 });
+
+test('Send a test: goes to the phone even when off or at the laptop, and waits for the answer', async () => {
+  await req('POST', '/api/desk-approvals', { mode: 'off' });
+  touched = Date.now();
+  assert.equal((await req('POST', '/api/desk-approvals/test')).status, 200);
+  const p = await pending('00000000-0000-4000-8000-000000000000');
+  assert.ok(p);
+  assert.equal(p.test, true);
+  touched = Date.now(); // using the laptop doesn't take a test back
+  await new Promise(r => setTimeout(r, 400));
+  assert.ok(await pending(p.sessionId, 100), 'still waiting');
+  assert.equal((await req('POST', `/api/permissions/${p.id}`, { allow: true })).status, 200);
+});
