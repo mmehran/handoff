@@ -34,7 +34,10 @@ export function openapiSpec({ version, server }) {
         get: op('Sessions', 'Every session across projects, newest first, paged', { parameters: [qp('project', { type: 'string' }, 'A project key, full path or unique name'), qp('q', { type: 'string' }, 'Words in the title'), qp('live', { type: 'boolean' }), qp('via', { type: 'string', enum: ['api'] }), qp('limit', { type: 'integer', default: 50, maximum: 200 }), qp('before', { type: 'number' }, 'The `next` cursor of the previous page')], responses: { 200: ok({ type: 'object', properties: { sessions: { type: 'array', items: ref('Session') }, next: { type: ['number', 'null'] } } }), ...errors } }),
         post: op('Sending', 'Start a session', { requestBody: body(ref('Send'), true), responses: turnResponses })
       },
-      '/sessions/{id}': { get: op('Sessions', 'One session: status, waiting approvals or question, activity summary', { parameters: [id], responses: { 200: ok(ref('Session')), ...errors } }) },
+      '/sessions/{id}': {
+        get: op('Sessions', 'One session: status, waiting approvals or question, activity summary', { parameters: [id], responses: { 200: ok(ref('Session')), ...errors } }),
+        patch: op('Organise', 'Rename, pin, tag or archive a session (an empty title goes back to Claude\'s own)', { parameters: [id], requestBody: body({ type: 'object', properties: { title: { type: 'string' }, pinned: { type: 'boolean' }, tags: { type: 'array', items: { type: 'string' }, maxItems: 10 }, archived: { type: 'boolean' } } }, true), responses: { 200: ok({ type: 'object' }), ...errors } })
+      },
       '/sessions/{id}/messages': {
         get: op('Sessions', 'The conversation, newest last, paged backwards', { parameters: [id, qp('format', { type: 'string', enum: ['chat', 'events'], default: 'chat' }), qp('limit', { type: 'integer', default: 100, maximum: 500 }), qp('before', { type: 'integer' }, 'The `before` cursor of the previous page')], responses: { 200: ok({ type: 'object' }), ...errors } }),
         post: op('Sending', 'Send a prompt to a session (continues it, with its context)', { parameters: [id], requestBody: body(ref('Send'), true), responses: turnResponses })
@@ -77,6 +80,44 @@ export function openapiSpec({ version, server }) {
       '/sessions/{id}/push': { post: op('Git', 'Push the branch', { parameters: [id], responses: { 200: ok({ type: 'object' }), ...errors } }) },
       '/sessions/{id}/discard': { post: op('Git', 'Discard one file\'s changes (a copy is kept)', { parameters: [id], requestBody: body({ type: 'object', required: ['path'], properties: { path: { type: 'string' } } }), responses: { 200: ok({ type: 'object' }), ...errors } }) },
       '/sessions/{id}/worktree/remove': { post: op('Git', 'Remove the session\'s worktree (its branch stays)', { parameters: [id], responses: { 200: ok({ type: 'object' }), ...errors } }) },
+      '/schedules': {
+        get: op('Schedules', 'Scheduled prompts in this key\'s projects', { responses: { 200: ok({ type: 'object' }), ...errors } }),
+        post: op('Schedules', 'Make a scheduled prompt (full-access keys)', { requestBody: body({ type: 'object', properties: { name: { type: 'string' }, prompt: { type: 'string' }, project: { type: 'string', description: 'A project key, full path or unique name' }, when: { type: 'object', description: '{kind: "daily", time: "09:00", days: [1..7]} · {kind: "every", hours: 1-24} · {kind: "once", at: ISO time}' }, chat: { type: 'string', enum: ['new', 'continue'] }, model: { type: 'string' }, effort: { type: 'string' }, mode: { type: 'string' }, notify: { type: 'boolean' }, enabled: { type: 'boolean' } } }, true), responses: { 201: ok({ type: 'object' }), ...errors } })
+      },
+      '/schedules/{scheduleId}': {
+        get: op('Schedules', 'One scheduled prompt, with its last 20 results', { parameters: [{ name: 'scheduleId', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: ok({ type: 'object' }), ...errors } }),
+        patch: op('Schedules', 'Change it (full-access keys); POST works too', { parameters: [{ name: 'scheduleId', in: 'path', required: true, schema: { type: 'string' } }], requestBody: body({ type: 'object', properties: { name: { type: 'string' }, prompt: { type: 'string' }, project: { type: 'string', description: 'A project key, full path or unique name' }, when: { type: 'object', description: '{kind: "daily", time: "09:00", days: [1..7]} · {kind: "every", hours: 1-24} · {kind: "once", at: ISO time}' }, chat: { type: 'string', enum: ['new', 'continue'] }, model: { type: 'string' }, effort: { type: 'string' }, mode: { type: 'string' }, notify: { type: 'boolean' }, enabled: { type: 'boolean' } } }, true), responses: { 200: ok({ type: 'object' }), ...errors } }),
+        delete: op('Schedules', 'Delete it (full-access keys)', { parameters: [{ name: 'scheduleId', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: ok({ type: 'object' }), ...errors } })
+      },
+      '/schedules/{scheduleId}/run': { post: op('Schedules', 'Run it now (full-access keys)', { parameters: [{ name: 'scheduleId', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: ok({ type: 'object' }), ...errors } }) },
+      '/sessions/{id}/context': { get: op('Sessions', 'How full the context window is: tokens, window, percent, last compact', { parameters: [id], responses: { 200: ok({ type: 'object' }), ...errors } }) },
+      '/sessions/{id}/compact': { post: op('Sending', 'Compact the chat (/compact, with an optional focus); full-access keys, not a chat open on the computer', { parameters: [id], requestBody: body({ type: 'object', properties: { focus: { type: 'string' } } }), responses: { 202: ok({ type: 'object' }), ...errors } }) },
+      '/sessions/{id}/stream': { get: op('Live', 'Follow any chat as it happens, including ones open in Claude Desktop or a terminal (Server-Sent Events: ready, message, ping)', { parameters: [id, qp('from', { type: 'integer' }, 'A byte offset in the transcript; default: only what is new')], responses: { 200: { description: 'text/event-stream' }, ...errors } }) },
+      '/events': { get: op('Live', 'Every alert in this key\'s projects as it happens (Server-Sent Events): session.approval, session.question, session.waiting, session.done, session.error, approval.resolved', { parameters: [qp('events', { type: 'string' }, 'Only these, comma-separated (e.g. approval,done)')], responses: { 200: { description: 'text/event-stream' }, ...errors } }) },
+      '/webhooks': {
+        get: op('Live', 'This key\'s account-wide webhook', { responses: { 200: ok({ type: 'object' }), ...errors } }),
+        put: op('Live', 'Set it: every alert in the key\'s projects is POSTed there, signed like turn webhooks', { requestBody: body({ type: 'object', required: ['url'], properties: { url: { type: 'string' }, events: { type: 'array', items: { type: 'string', enum: ['session.approval', 'session.question', 'session.waiting', 'session.done', 'session.error'] } } } }, true), responses: { 200: ok({ type: 'object' }), ...errors } }),
+        delete: op('Live', 'Remove it', { responses: { 200: ok({ type: 'object' }), ...errors } })
+      },
+      '/webhooks/test': { post: op('Live', 'Send a ping to the webhook', { responses: { 202: ok({ type: 'object' }), ...errors } }) },
+      '/sessions/{id}/queue': {
+        get: op('Sending', 'Chained prompts waiting to be sent, in order', { parameters: [id], responses: { 200: ok({ type: 'object' }), ...errors } }),
+        post: op('Sending', 'Add a step, sent when Claude has finished what it is doing (full-access keys)', { parameters: [id], requestBody: body({ type: 'object', required: ['prompt'], properties: { prompt: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' }, mode: { type: 'string' }, paused: { type: 'boolean' } } }, true), responses: { 200: ok({ type: 'object' }), ...errors } }),
+        delete: op('Sending', 'Clear every step', { parameters: [id], responses: { 200: ok({ type: 'object' }), ...errors } })
+      },
+      '/sessions/{id}/queue/{stepId}': { delete: op('Sending', 'Remove one step', { parameters: [id, { name: 'stepId', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: ok({ type: 'object' }), ...errors } }) },
+      '/sessions/{id}/queue/{stepId}/move': { post: op('Sending', 'Move a step up (by: -1) or down (by: 1)', { parameters: [id, { name: 'stepId', in: 'path', required: true, schema: { type: 'string' } }], requestBody: body({ type: 'object', properties: { by: { type: 'integer' } } }), responses: { 200: ok({ type: 'object' }), ...errors } }) },
+      '/sessions/{id}/queue/pause': { post: op('Sending', 'Pause or go on', { parameters: [id], requestBody: body({ type: 'object', properties: { paused: { type: 'boolean' } } }), responses: { 200: ok({ type: 'object' }), ...errors } }) },
+      '/tags': { get: op('Organise', 'Tags in use, most used first', { responses: { 200: ok({ type: 'object' }), ...errors } }) },
+      '/limits': { get: op('Basics', 'The plan\'s 5-hour and weekly limits as last reported, limit alerts and the daily spending cap', { responses: { 200: ok({ type: 'object' }), ...errors } }) },
+      '/sessions/{id}/agents': { get: op('Sessions', 'Sub-agent runs in a chat', { parameters: [id], responses: { 200: ok({ type: 'object' }), ...errors } }) },
+      '/sessions/{id}/agents/{agentId}': { get: op('Sessions', 'One sub-agent run\'s messages', { parameters: [id, { name: 'agentId', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: ok({ type: 'object' }), ...errors } }) },
+      '/sessions/{id}/export': { get: op('Organise', 'The chat as Markdown (or JSON with format=json)', { parameters: [id, qp('format', { type: 'string', enum: ['markdown', 'json'] }), qp('tools', { type: 'boolean' }, 'Include Claude\'s steps')], responses: { 200: { description: 'text/markdown, or JSON' }, ...errors } }) },
+      '/sessions/{id}/shares': {
+        get: op('Organise', 'Read-only share links of this chat', { parameters: [id], responses: { 200: ok({ type: 'object' }), ...errors } }),
+        post: op('Organise', 'Make a read-only share link (1, 24, 168 or 720 hours)', { parameters: [id], requestBody: body({ type: 'object', properties: { hours: { type: 'integer', enum: [1, 24, 168, 720] }, tools: { type: 'boolean' } } }), responses: { 201: ok({ type: 'object' }), ...errors } })
+      },
+      '/shares/{shareId}': { delete: op('Organise', 'Remove a share link', { parameters: [{ name: 'shareId', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: ok({ type: 'object' }), ...errors } }) },
       '/chat/completions': { post: op('OpenAI-compatible', 'OpenAI chat completions. Continues a conversation by its last reply; X-Handoff-Session picks a session', { requestBody: body({ type: 'object', required: ['messages'], properties: { model: { type: 'string' }, messages: { type: 'array', items: { type: 'object' } }, stream: { type: 'boolean' }, reasoning_effort: { type: 'string' }, response_format: { type: 'object' } } }), responses: { 200: ok({ type: 'object' }), ...errors } }) }
     },
     components: {

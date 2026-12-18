@@ -167,6 +167,11 @@ export class KeyStore {
     if (Date.now() - (k.lastUsedAt || 0) < 60e3 && k.lastIp === ip) return;
     this.mutate(() => { const r = this.keys.find(x => x.id === k.id); if (r) { r.lastUsedAt = Date.now(); r.lastIp = ip; } });
   }
+  // account-wide webhook: { url, events } or null (see api-more.js)
+  setEventHook(id, hook) {
+    this.mutate(() => { const r = this.keys.find(x => x.id === id); if (r) r.eventHook = hook || null; });
+  }
+
   setSelection(id, sessionId) {
     this.mutate(() => { const r = this.keys.find(x => x.id === id); if (r) r.selection = sessionId || null; });
   }

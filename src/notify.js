@@ -128,8 +128,9 @@ export class Notifier {
   wants(kind) { return this.cfg.notify?.events?.[kind] !== false; }
 
   start() {
-    // phones can subscribe to push at any time, so watch sessions whenever push is available
-    if (!this.on && !this.push) return this;
+    // phones can subscribe to push at any time, so watch sessions whenever push is available; the API's
+    // event stream and account webhooks need the watching too
+    if (!this.on && !this.push && !this.cfg.api) return this;
     this.runner.on('permission', p => {
       this.openPerm = { id: p.id, sessionId: p.sessionId, at: Date.now() };
       this.event('approval', p.sessionId, {
@@ -153,9 +154,12 @@ export class Notifier {
     this.runner.on('run', r => {
       // work an API key started: the program that asked gets the answer, so no "finished" alert
       // unless that key asks for one (approvals always alert, above)
-      if (r.via && !r.via.alerts) return;
-      if (r.result && !r.result.isError) this.event('done', r.sessionId, { detail: clip(r.result.text, 300), cwd: r.cwd });
-      else if (r.result?.isError || (r.status === 'exited' && r.lastError)) this.event('error', r.sessionId, { detail: clip(r.result?.text || r.lastError, 300), cwd: r.cwd });
+      const kind = r.result && !r.result.isError ? 'done' : (r.result?.isError || (r.status === 'exited' && r.lastError)) ? 'error' : null;
+      if (!kind) return;
+      const d = { detail: clip(kind === 'done' ? r.result.text : (r.result?.text || r.lastError), 300), cwd: r.cwd };
+      // (the API's event stream and webhooks still hear about it)
+      if (r.via && !r.via.alerts) { try { this.onAlert?.(kind, r.sessionId, { ...d, title: '', permission: null }); } catch { /* a listener's problem */ } return; }
+      this.event(kind, r.sessionId, d);
     });
     this.timer = setInterval(() => this.scan(), 3000);
     this.timer.unref?.();
@@ -309,6 +313,7 @@ export class Notifier {
   quietDone(sessionId, ms) { (this.quietUntil ||= new Map()).set(sessionId, Date.now() + ms); }
 
   event(kind, sessionId, { detail = '', cwd = '', title = '', force = false, permission = null } = {}) {
+    if (sessionId) { try { this.onAlert?.(kind, sessionId, { detail, cwd, title, permission }); } catch { /* a listener's problem */ } }
     if (!this.active || !this.wants(kind) || !sessionId) return false;
     if ((kind === 'done' || kind === 'error') && (this.quietUntil?.get(sessionId) || 0) > Date.now()) return false;
     // a chained prompt is about to be sent: "finished" comes after the last step

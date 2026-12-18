@@ -55,9 +55,12 @@ export class Handoff {
   async ask(sessionId, prompt, opts = {}) { return this.finish(await this.request('POST', `/sessions/${sessionId}/ask`, { prompt, ...opts })); }
   async compare(prompt, models, opts = {}) { return this.finish(await this.request('POST', '/compare', { prompt, models, ...opts }), 'compare'); }
 
-  // Server-Sent Events of a send: yields { event, data } (text pieces, steps, approvals, done)
+  // Server-Sent Events: of a send (with a body: text pieces, steps, approvals, done), or with no body a
+  // GET stream such as /events or /sessions/{id}/stream. Yields { event, data }.
   async *stream(path, body) {
-    const r = await fetch(this.base + path, { method: 'POST', headers: { Authorization: `Bearer ${this.key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, stream: true }) });
+    const r = await fetch(this.base + path, body === undefined
+      ? { headers: { Authorization: `Bearer ${this.key}` } }
+      : { method: 'POST', headers: { Authorization: `Bearer ${this.key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, stream: true }) });
     if (!r.ok) { const j = await r.json().catch(() => ({})); throw new HandoffError(r.status, j.error?.code || 'http_error', j.error?.message || r.statusText, j); }
     const reader = r.body.getReader(), dec = new TextDecoder();
     let buf = '';
@@ -70,7 +73,7 @@ export class Handoff {
         const block = buf.slice(0, i); buf = buf.slice(i + 2);
         const event = (/^event: (.*)$/m.exec(block) || [])[1];
         const data = (/^data: (.*)$/m.exec(block) || [])[1];
-        if (event && data && event !== 'ping') yield { event, data: JSON.parse(data) };
+        if (event && data && event !== 'ping' && event !== 'ready') yield { event, data: JSON.parse(data) };
       }
     }
   }
@@ -95,4 +98,27 @@ export class Handoff {
   cancel(turnId) { return this.request('DELETE', `/turns/${turnId}`); }
   interrupt(sessionId) { return this.request('POST', `/sessions/${sessionId}/interrupt`); }
   stop(sessionId) { return this.request('POST', `/sessions/${sessionId}/stop`); }
+
+  // ----- live: every alert, one chat as it happens, an account-wide webhook -----
+  events(only = []) { return this.stream(`/events${only.length ? `?events=${only.join(',')}` : ''}`); }
+  follow(sessionId) { return this.stream(`/sessions/${sessionId}/stream`); }
+  webhook() { return this.request('GET', '/webhooks'); }
+  setWebhook(url, events) { return url ? this.request('PUT', '/webhooks', { url, ...(events ? { events } : {}) }) : this.request('DELETE', '/webhooks'); }
+
+  // ----- context, organising, export, share links, limits, sub-agents -----
+  context(id) { return this.request('GET', `/sessions/${id}/context`); }
+  compact(id, focus) { return this.request('POST', `/sessions/${id}/compact`, focus ? { focus } : {}); }
+  organise(id, changes) { return this.request('PATCH', `/sessions/${id}`, changes); } // { title, pinned, tags, archived }
+  exportChat(id, format = 'json') { return this.request('GET', `/sessions/${id}/export?format=${format}`); }
+  share(id, hours = 24) { return this.request('POST', `/sessions/${id}/shares`, { hours }); }
+  limits() { return this.request('GET', '/limits'); }
+  agents(id) { return this.request('GET', `/sessions/${id}/agents`); }
+
+  // ----- chained prompts and scheduled prompts (changing them takes a full-access key) -----
+  queue(id) { return this.request('GET', `/sessions/${id}/queue`); }
+  then(id, prompt, opts = {}) { return this.request('POST', `/sessions/${id}/queue`, { prompt, ...opts }); }
+  schedules() { return this.request('GET', '/schedules'); }
+  schedule(s) { return s.id ? this.request('PATCH', `/schedules/${s.id}`, s) : this.request('POST', '/schedules', s); }
+  runSchedule(id) { return this.request('POST', `/schedules/${id}/run`); }
+  deleteSchedule(id) { return this.request('DELETE', `/schedules/${id}`); }
 }

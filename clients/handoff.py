@@ -136,3 +136,73 @@ class Handoff:
 
     def approve(self, approval_id, allow=True, **opts):
         return self.request("POST", "/approvals/" + approval_id, dict(allow=allow, **opts))
+
+    # ----- live: every alert, one chat as it happens, an account-wide webhook -----
+    def listen(self, path):
+        """A GET stream (/events, /sessions/{id}/stream): yields {"event": ..., "data": ...}."""
+        with self._open("GET", path) as r:
+            event, data = None, None
+            for raw in r:
+                line = raw.decode("utf-8").rstrip("\r\n")
+                if line.startswith("event: "):
+                    event = line[7:]
+                elif line.startswith("data: "):
+                    data = line[6:]
+                elif not line:
+                    if event and data and event not in ("ping", "ready"):
+                        yield {"event": event, "data": json.loads(data)}
+                    event, data = None, None
+
+    def events(self, *only):
+        return self.listen("/events" + ("?events=" + ",".join(only) if only else ""))
+
+    def follow(self, session_id):
+        return self.listen("/sessions/%s/stream" % session_id)
+
+    def set_webhook(self, url, events=None):
+        if not url:
+            return self.request("DELETE", "/webhooks")
+        return self.request("PUT", "/webhooks", dict(url=url, **({"events": events} if events else {})))
+
+    # ----- context, organising, export, share links, limits, sub-agents -----
+    def context(self, session_id):
+        return self.request("GET", "/sessions/%s/context" % session_id)
+
+    def compact(self, session_id, focus=None):
+        return self.request("POST", "/sessions/%s/compact" % session_id, {"focus": focus} if focus else {})
+
+    def organise(self, session_id, **changes):
+        """title=, pinned=, tags=[...], archived="""
+        return self.request("PATCH", "/sessions/" + session_id, changes)
+
+    def export_chat(self, session_id, format="json"):
+        return self.request("GET", "/sessions/%s/export?format=%s" % (session_id, format))
+
+    def share(self, session_id, hours=24):
+        return self.request("POST", "/sessions/%s/shares" % session_id, {"hours": hours})
+
+    def limits(self):
+        return self.request("GET", "/limits")
+
+    def agents(self, session_id):
+        return self.request("GET", "/sessions/%s/agents" % session_id)
+
+    # ----- chained prompts and scheduled prompts (changing them takes a full-access key) -----
+    def queue(self, session_id):
+        return self.request("GET", "/sessions/%s/queue" % session_id)
+
+    def then(self, session_id, prompt, **opts):
+        return self.request("POST", "/sessions/%s/queue" % session_id, dict(prompt=prompt, **opts))
+
+    def schedules(self):
+        return self.request("GET", "/schedules")
+
+    def schedule(self, **s):
+        sid = s.pop("id", None)
+        return self.request("PATCH", "/schedules/" + sid, s) if sid else self.request("POST", "/schedules", s)
+
+    def run_schedule(self, schedule_id):
+        return self.request("POST", "/schedules/%s/run" % schedule_id)
+
+    def delete_schedule(self, schedule_id):
+        return self.request("DELETE", "/schedules/" + schedule_id)

@@ -8,14 +8,14 @@ import { ROOT, DATA_DIR, updateEnvFile } from './config.js';
 import { PRESETS, SCOPES, TOOL_PRESETS, LENGTHS } from './apikeys.js';
 import { EFFORTS } from './runner.js';
 import { verifyPassword, verifyTotp, SessionStore, LoginLimiter } from './auth.js';
-import { tailFile, normalize, UUID_RE, projectName } from './store.js';
+import { UUID_RE, projectName } from './store.js';
+import { followSession } from './session-stream.js';
 import { httpErr } from './runner.js';
 import { injectMessage } from './inbox.js';
 import { changes, diff, commit as gitCommit, push as gitPush, discard as gitDiscard, commitContext, tidyMessage, createWorktree, dropWorktree, removeWorktree } from './changes.js';
 import { parseImages, saveForLiveSession, parseFiles, saveFilesNote } from './attachments.js';
 import { json, sse, readJson, clientIp, delay, BODY_WITH_PHOTOS, BODY_WITH_FILES } from './http-util.js';
 import { mentionedPorts } from './preview.js';
-import { SessionMeta, Shares, toMarkdown } from './organise.js';
 import { answerBody } from './notify.js';
 import { who } from './team.js';
 
@@ -27,8 +27,7 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
   const { cfg, store, runner, notifier, push, audit, answerQuestion, files, activity, folderPicker, search, keys } = core;
   const sessions = new SessionStore(cfg);
   const limiter = new LoginLimiter();
-  const meta = new SessionMeta({ dataDir: DATA_DIR });
-  const shares = new Shares({ dataDir: DATA_DIR });
+  const meta = core.meta, shares = core.shares;
   const globalClients = new Set();
 
   const broadcast = (event, data) => {
@@ -363,39 +362,11 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
 
   // live tail of one session transcript (Server-Sent Events)
   route('GET', /^\/api\/sessions\/([0-9a-f-]{36})\/stream$/, (req, res, ctx, m) => {
-    const id = m[1];
     sse(res);
-    let from = Number(ctx.url.searchParams.get('from'));
-    let stop = null;
-    const seen = new Set();
-    const send = (o) => {
-      for (const e of normalize(o)) {
-        const k = e.uuid ? `${e.uuid}:${e.kind}:${e.id || e.toolUseId || ''}:${(e.text || '').length}` : null;
-        if (k) { if (seen.has(k)) continue; seen.add(k); if (seen.size > 5000) seen.clear(); }
-        res.write(`event: msg\ndata: ${JSON.stringify(e)}\n\n`);
-      }
-    };
-    const onRunnerMsg = (sid, msg) => { if (sid === id) send(msg); };
-    runner.on('message', onRunnerMsg);
-    // a brand-new session has no transcript yet: look for it every second until it appears
-    let waiter = null, closed = false, attaching = false;
-    const attach = async () => {
-      if (attaching || stop || closed) return;
-      attaching = true;
-      try {
-        const file = await store.sessionFile(id);
-        if (!file || closed) return;
-        if (!Number.isFinite(from)) from = (await fsp.stat(file)).size;
-        if (closed) return;
-        stop = tailFile(file, from, o => send(o));
-        clearInterval(waiter); waiter = null;
-      } catch { /* not there yet */ } finally { attaching = false; }
-    };
-    waiter = setInterval(attach, 1000);
-    attach();
+    const stop = followSession(core, m[1], Number(ctx.url.searchParams.get('from')), e => res.write(`event: msg\ndata: ${JSON.stringify(e)}\n\n`));
     res.write('event: ready\ndata: {}\n\n'); // lets the client tell a working stream from a buffering proxy
     const hb = setInterval(() => res.write('event: ping\ndata: 1\n\n'), 15e3); // an event (not a comment) so the page can see it
-    req.on('close', () => { closed = true; stop?.(); clearInterval(hb); clearInterval(waiter); runner.off('message', onRunnerMsg); });
+    req.on('close', () => { stop(); clearInterval(hb); });
   });
 
   // ---------- files in the session's folder (optional, read-only) ----------
@@ -503,13 +474,7 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
     audit(ctx.ip, 'session_meta', { sessionId: m[1], ...patch });
     json(res, 200, { ...r, tags: r.tags || [] });
   });
-  const chatMarkdown = async (id, tools) => {
-    const info = await store.sessionInfo(id);
-    if (!info) throw httpErr(404, 'session not found');
-    const t = await store.readTranscript(id, null, 64 * 1024 * 1024, { full: true });
-    const title = meta.get(id)?.title || info.title;
-    return { title, project: projectName(info.cwd || ''), markdown: toMarkdown({ title, project: projectName(info.cwd || ''), events: t?.events || [], tools }) };
-  };
+  const chatMarkdown = core.chatMarkdown;
   route('GET', /^\/api\/sessions\/([0-9a-f-]{36})\/export$/, async (req, res, ctx, m) => {
     const c = await chatMarkdown(m[1], ctx.url.searchParams.get('tools') === '1');
     audit(ctx.ip, 'session_export', { sessionId: m[1] });

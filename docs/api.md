@@ -309,9 +309,9 @@ Errors are `{"error": {"code": "…", "message": "…"}}`:
 | `400` | `invalid_request`, `invalid_json`, `empty_prompt`, `unknown_model`, `start_only`, `mention_outside`, `needs_tools`, `invalid_webhook` |
 | `401` | `unauthorized` (missing, wrong, revoked or expired key) |
 | `402` | `budget_exceeded` (the key's daily budget; starts again at midnight, the computer's time) |
-| `403` | `forbidden_scope`, `mode_not_allowed`, `tools_not_allowed` |
-| `404` | `not_found`, `session_not_found`, `project_not_found`, `turn_not_found`, `api_off`, `files_off`, `git_off` |
-| `409` | `session_busy` (with `"ifBusy": "fail"`), `laptop_session`, `ambiguous_project` |
+| `403` | `forbidden_scope`, `mode_not_allowed`, `tools_not_allowed`, `full_key_only` |
+| `404` | `not_found`, `session_not_found`, `project_not_found`, `turn_not_found`, `schedule_not_found`, `share_not_found`, `agent_not_found`, `no_webhook`, `api_off`, `files_off`, `git_off`, `shares_off` |
+| `409` | `session_busy` (with `"ifBusy": "fail"`, or compacting while Claude works), `laptop_session`, `ambiguous_project`, `conflict` (e.g. a scheduled prompt already running) |
 | `413` / `415` | `too_large`, `unsupported_file` |
 | `429` | `rate_limited`, `too_many_turns`, `too_many_runs` (all with `Retry-After`), `too_many_wrong_keys` (5 wrong keys from one address in 15 minutes) |
 | `501` | this Claude Code is too old for a setting (update it) |
@@ -327,3 +327,42 @@ Errors are `{"error": {"code": "…", "message": "…"}}`:
 - **Cloudflare Access:** if you put it in front of your hostname, add a bypass policy for `/api/v1/*`, so programs with a Handoff key get through.
 - **CORS** is off: only websites listed in `HANDOFF_API_CORS_ORIGINS` can call the API from a browser.
 - **The audit log** gets every call, with the key's name; the web app shows each key's recent calls (menu → API access → Activity).
+
+## 14. Everything else the web app does
+
+Reading needs `read` and shows only the key's projects. **Changing scheduled prompts, compacting and
+chained prompts take a full-access key** (every permission, project, tool and mode): they start Claude
+with the computer's own settings, not a key's limits. Other keys get `403 full_key_only`.
+
+**Live: every alert, any chat, a webhook for everything**
+
+| Endpoint | |
+|---|---|
+| `GET /events?events=approval,done` | Server-Sent Events of every alert in the key's projects, as they happen: `session.approval`, `session.question`, `session.waiting`, `session.done`, `session.error`, and `approval.resolved`. Each carries `session` (`id`, `title`, `cwd`, `webUrl`), `detail` and, for approvals, `approval` (`id`, `tool`, `input`). Chats open in Claude Desktop or a terminal included; their approvals (through the hook) only for full keys |
+| `GET /sessions/{id}/stream` | follow any chat as it's written, Desktop and terminal chats included: `message` events in the shape of `/messages?format=events`. `?from=` a byte offset to replay from |
+| `GET /webhooks`, `PUT /webhooks` `{"url", "events"}`, `DELETE /webhooks`, `POST /webhooks/test` | one address per key that gets every alert above (all by default), signed and retried like turn webhooks (section 9); `X-Handoff-Event` says which |
+
+**Context, chained prompts, scheduled prompts**
+
+| Endpoint | |
+|---|---|
+| `GET /sessions/{id}/context` | how full the context window is: `tokens`, `window`, `percent`, `compactedAt`. Also in `/activity` |
+| `POST /sessions/{id}/compact` `{"focus"}` | compact the chat (`202`). Not a chat open on the computer (type /compact there) or one that's working |
+| `GET /sessions/{id}/queue`; `POST` `{"prompt", "paused"}`; `DELETE`; `DELETE /queue/{step}`; `POST /queue/{step}/move` `{"by": -1}`; `POST /queue/pause` `{"paused"}` | chained prompts: steps sent one after another as Claude finishes each, even with nothing connected |
+| `GET /schedules`, `GET /schedules/{id}` | scheduled prompts, with `whenText`, `nextRun` and the last 20 results |
+| `POST /schedules`, `PATCH /schedules/{id}`, `DELETE /schedules/{id}`, `POST /schedules/{id}/run` | make, change, delete or run one now. Fields: `prompt`, `project`, `when` (`{"kind": "daily", "time": "09:00", "days": [1,2,3,4,5]}`, `{"kind": "every", "hours": 4}` or `{"kind": "once", "at": "2026-12-20T09:00"}`), `name`, `chat` (`new` or `continue`), `model`, `effort`, `mode`, `notify`, `enabled` |
+
+**Organising, export, sharing, limits, sub-agents**
+
+| Endpoint | |
+|---|---|
+| `PATCH /sessions/{id}` `{"title", "pinned", "tags", "archived"}` | as the web app's organise; session lists show `title`, `pinned`, `tags` and `archived`. `GET /tags` lists tags in use |
+| `GET /sessions/{id}/export?format=markdown\|json&tools=true` | the chat as a Markdown document |
+| `GET /sessions/{id}/shares`, `POST /sessions/{id}/shares` `{"hours": 24}`, `DELETE /shares/{id}` | read-only share links (1, 24, 168 or 720 hours) |
+| `GET /limits` | the plan's 5-hour and weekly limits as Claude Code last reported them (`percent`, `resetsAt`), limit alerts, and today's spending against the cap |
+| `GET /sessions/{id}/agents`, `GET /sessions/{id}/agents/{agentId}` | sub-agent runs and their messages |
+
+The Python and JavaScript clients have all of these (`events()`, `follow()`, `set_webhook`/`setWebhook`, `context()`, `compact()`, `organise()`, `share()`, `limits()`, `queue()`/`then()`, `schedules()`/`schedule()` …); the `handoff` command covers sending, sessions and approvals only.
+
+Left to the web app on purpose: API keys, teammates, the permission hook and answering laptop chats'
+approvals, notification settings, keep-awake and live-site previews.

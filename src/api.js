@@ -15,6 +15,7 @@ import { addFiles } from './api-files.js';
 import { addWebhooks } from './webhooks.js';
 import { addOpenAI } from './openai.js';
 import { addCompare } from './compare.js';
+import { addMore } from './api-more.js';
 import { openapiSpec, docsPage, docsScript, DOCS_CSP } from './openapi.js';
 
 export { API_PREFIX, apiErr, sendError, isWithin };
@@ -54,8 +55,9 @@ export function createApi(core, { log = console.log } = {}) {
   };
   const viaOf = id => { const v = keys.sessionKey(id); return v ? { type: 'api', key: v.keyName, keyId: v.keyId } : null; };
   function sessionView({ id, title, cwd, key, mtime, size, live }) {
+    const m = core.meta?.get(id) || {}; // your own title, pin, tags and archive (the web app's organise)
     return {
-      id, title: title || '(untitled)', project: key ? { key, name: projectName(cwd || key) } : null, cwd: cwd || null,
+      id, title: m.title || title || '(untitled)', pinned: !!m.pinned, tags: m.tags || [], archived: !!m.archived, project: key ? { key, name: projectName(cwd || key) } : null, cwd: cwd || null,
       updatedAt: iso(mtime), size: size ?? null, status: statusOf(id, live), laptop: live ? { status: live.status, app: live.entrypoint || null } : null,
       via: viaOf(id), webUrl: webUrl(id)
     };
@@ -189,7 +191,9 @@ export function createApi(core, { log = console.log } = {}) {
 
   route('GET', '/sessions/([0-9a-f-]{36})/activity', 'read', async (req, res, ctx, m) => {
     await sessionFor(ctx.key, m[1]);
-    json(res, 200, (await activity.of(m[1])) || { todos: [], plan: null, files: [], commands: [], commandCount: 0, agents: [], tools: 0, prompts: 0, first: 0, last: 0 });
+    const a = (await activity.of(m[1])) || { todos: [], plan: null, files: [], commands: [], commandCount: 0, agents: [], tools: 0, prompts: 0, first: 0, last: 0 };
+    a.context = await api.contextOf(m[1]); // tokens, window and percent (null before Claude's first answer)
+    json(res, 200, a);
   });
 
   // ---------- search ----------
@@ -211,7 +215,7 @@ export function createApi(core, { log = console.log } = {}) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Headers', 'Authorization, X-Api-Key, Content-Type, Idempotency-Key, X-Handoff-Session, X-Handoff-Project, X-Handoff-Language, X-Handoff-Length');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader('Access-Control-Expose-Headers', 'Location, Retry-After');
     res.setHeader('Access-Control-Max-Age', '600');
     return true;
@@ -271,6 +275,7 @@ export function createApi(core, { log = console.log } = {}) {
   addWebhooks(api, core);           // calls to a program's own address as turns need approval and end (webhooks.js)
   addOpenAI(api, core);             // POST /chat/completions for OpenAI-style clients (openai.js)
   addCompare(api, core);            // POST /compare: one prompt, 2-3 models, side by side (compare.js)
+  addMore(api, core);               // schedules, context and compact, live streams, account webhooks, queue, organise, limits, sub-agents, export and shares (api-more.js)
   return api;
 }
 
