@@ -596,7 +596,8 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
     const b = await readJson(req, 4 * 1024 * 1024); // a Write can carry a whole file
     let gone = null, done = false;
     res.on('close', () => { if (!done) gone?.(); });
-    const decision = await core.desk.ask(b, release => { gone = release; });
+    // handoff_test: a test from this computer (same secret), like the Laptop page's Send a test
+    const decision = await core.desk.ask(b, release => { gone = release; }, { test: b.handoff_test === true });
     done = true;
     if (decision) audit('laptop', 'permission', { via: 'hook', sessionId: b.session_id, tool: b.tool_name, allow: decision.behavior === 'allow' });
     if (!res.destroyed) json(res, 200, { decision });
