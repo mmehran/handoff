@@ -239,3 +239,26 @@ test('a real turn: its approval, the answer and the end arrive on the event stre
   assert.ok(got, 'and the end');
   await call(FULL, 'POST', `/sessions/${got.data.session.id}/stop`);
 });
+
+test('cancelling a turn Claude never took ends it at once, and the next queued turn goes on', async () => {
+  const sid = (await call(FULL, 'POST', '/sessions', { prompt: 'plain: start', project: workA, wait: 30 })).body.sessionId;
+  const a = (await call(FULL, 'POST', `/sessions/${sid}/messages`, { prompt: 'deaf: never answered', wait: 0 })).body;
+  const b = (await call(FULL, 'POST', `/sessions/${sid}/messages`, { prompt: 'plain: next', wait: 0 })).body;
+  assert.equal(b.status, 'queued');
+  const t0 = Date.now();
+  assert.equal((await call(FULL, 'DELETE', `/turns/${a.id}`)).body.status, 'interrupted');
+  assert.ok(Date.now() - t0 < 6000);
+  const done = (await call(FULL, 'GET', `/turns/${b.id}?wait=15`)).body;
+  const end = done.status === 'done' ? done : (await call(FULL, 'GET', `/turns/${b.id}?wait=15`)).body;
+  assert.equal(end.status, 'done');
+  assert.equal(end.text, 'echo: plain: next');
+  await call(FULL, 'POST', `/sessions/${sid}/stop`);
+});
+
+test('limits: reset times are real dates', async () => {
+  core.limits.state = { windows: { five_hour: { utilization: 0.4, resetsAt: Date.now() + 3600e3, status: 'allowed' } }, at: Date.now() };
+  const l = (await call(FULL, 'GET', '/limits')).body;
+  const y = new Date(l.windows.five_hour.resetsAt).getFullYear();
+  assert.ok(y >= 2024 && y < 2100, l.windows.five_hour.resetsAt);
+  assert.equal(l.windows.five_hour.percent, 40);
+});

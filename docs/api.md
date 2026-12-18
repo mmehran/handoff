@@ -341,7 +341,7 @@ Errors are `{"error": {"code": "…", "message": "…"}}`:
 | `401` | `unauthorized` (missing, wrong, revoked or expired key) |
 | `402` | `budget_exceeded` (the key's daily budget; starts again at midnight, the computer's time) |
 | `403` | `forbidden_scope`, `mode_not_allowed`, `tools_not_allowed`, `full_key_only` |
-| `404` | `not_found`, `session_not_found`, `project_not_found`, `turn_not_found`, `schedule_not_found`, `share_not_found`, `agent_not_found`, `no_webhook`, `api_off`, `files_off`, `git_off`, `shares_off` |
+| `404` | `not_found`, `session_not_found`, `project_not_found`, `turn_not_found`, `approval_not_found`, `schedule_not_found`, `share_not_found`, `agent_not_found`, `no_webhook`, `api_off`, `files_off`, `git_off`, `shares_off` |
 | `409` | `session_busy` (with `"ifBusy": "fail"`, or compacting while Claude works), `laptop_session`, `ambiguous_project`, `conflict` (e.g. a scheduled prompt already running) |
 | `413` / `415` | `too_large`, `unsupported_file` |
 | `429` | `rate_limited`, `too_many_turns`, `too_many_runs` (all with `Retry-After`), `too_many_wrong_keys` (5 wrong keys from one address in 15 minutes) |

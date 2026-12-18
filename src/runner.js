@@ -563,6 +563,14 @@ export class Runner extends EventEmitter {
     if (run.status === 'idle') { run.status = 'running'; this.emitRun(run); }
     this.write(run, { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: run.sessionId || '', ...(uuid ? { uuid } : {}) });
   }
+  // A prompt dropped by an interrupt before Claude took it never gets a result: the process is idle
+  // again, waiting for the next one.
+  settle(run) {
+    if (run.status !== 'running' || run.pending.size) return;
+    run.status = 'idle';
+    run.writesInFlight = 0;
+    this.emitRun(run);
+  }
   control(run, request) { this.write(run, { type: 'control_request', request_id: `handoff-${++run.ctl}`, request }); }
   respond(run, requestId, response, error) {
     this.write(run, { type: 'control_response', response: error ? { subtype: 'error', request_id: requestId, error } : { subtype: 'success', request_id: requestId, response } });

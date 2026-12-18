@@ -152,7 +152,7 @@ export function createApi(core, { log = console.log } = {}) {
       const l = live.get(s.id);
       const title = (l && l.name) || meta.title;
       if (!inScope(k, runner.bySession(s.id)?.cwd || meta.cwd)) continue;
-      if (text && !String(title).toLowerCase().includes(text)) continue;
+      if (text && !String(core.meta.get(s.id)?.title || title).toLowerCase().includes(text) && !String(title).toLowerCase().includes(text)) continue;
       out.push(sessionView({ id: s.id, title, cwd: meta.cwd, key: s.key, mtime: s.mtime, size: s.size, live: l }));
     }
     const more = out.length >= limit || (scanned >= 3000 && scanned < all.length);

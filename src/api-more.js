@@ -24,8 +24,8 @@ export function addMore(api, core) {
   const { store, runner, keys, audit } = core;
   const { route, inScope, sessionFor, findProject, webUrl, iso } = api;
   const full = k => keys.isFull(k);
-  const needFull = (k, what) => {
-    if (!full(k)) throw apiErr(403, 'full_key_only', `${what} takes a full-access key (every permission, project, tool and mode), because it starts Claude with the computer's own settings.`);
+  const needFull = (k, what, why = "it starts Claude with the computer's own settings") => {
+    if (!full(k)) throw apiErr(403, 'full_key_only', `${what} takes a full-access key (every permission, project, tool and mode), because ${why}.`);
   };
   const who = ctx => ({ via: 'api', key: ctx.key.name, keyId: ctx.key.id });
   // the core's errors (plain 400/404/409 with a message) in the API's shape
@@ -59,19 +59,19 @@ export function addMore(api, core) {
     return schedView(s);
   };
   route('GET', '/schedules', 'read', (req, res, ctx) => json(res, 200, { schedules: core.schedules.view().filter(s => inScope(ctx.key, s.cwd)).map(schedView) }));
-  route('GET', '/schedules/([0-9a-f]{12})', 'read', (req, res, ctx, m) => json(res, 200, schedView(schedOf(ctx, m[1]))));
+  route('GET', '/schedules/([A-Za-z0-9_-]{1,40})', 'read', (req, res, ctx, m) => json(res, 200, schedView(schedOf(ctx, m[1]))));
   route('POST', '/schedules', 'chat', async (req, res, ctx) => json(res, 201, await saveSchedule(ctx, null, await body(req))));
   for (const method of ['POST', 'PATCH']) {
-    route(method, '/schedules/([0-9a-f]{12})', 'chat', async (req, res, ctx, m) => { schedOf(ctx, m[1]); json(res, 200, await saveSchedule(ctx, m[1], await body(req))); });
+    route(method, '/schedules/([A-Za-z0-9_-]{1,40})', 'chat', async (req, res, ctx, m) => { schedOf(ctx, m[1]); json(res, 200, await saveSchedule(ctx, m[1], await body(req))); });
   }
-  route('DELETE', '/schedules/([0-9a-f]{12})', 'chat', async (req, res, ctx, m) => {
+  route('DELETE', '/schedules/([A-Za-z0-9_-]{1,40})', 'chat', async (req, res, ctx, m) => {
     needFull(ctx.key, 'Deleting scheduled prompts');
     schedOf(ctx, m[1]);
     await run(() => core.schedules.remove(m[1]));
     audit(ctx.ip, 'schedule_delete', { ...who(ctx), id: m[1] });
     json(res, 200, { ok: true });
   });
-  route('POST', '/schedules/([0-9a-f]{12})/run', 'chat', async (req, res, ctx, m) => {
+  route('POST', '/schedules/([A-Za-z0-9_-]{1,40})/run', 'chat', async (req, res, ctx, m) => {
     needFull(ctx.key, 'Running a scheduled prompt');
     schedOf(ctx, m[1]);
     const r = await run(() => core.schedules.run(m[1]));
@@ -201,7 +201,7 @@ export function addMore(api, core) {
   // ---------- chained prompts ("then do this") ----------
   const queueView = (id, v) => ({ sessionId: id, paused: !!v.paused, note: v.note || null, steps: v.steps.map(s => ({ id: s.id, text: s.text, addedAt: iso(s.added) })) });
   route('GET', '/sessions/([0-9a-f-]{36})/queue', 'read', async (req, res, ctx, m) => { await sessionFor(ctx.key, m[1]); json(res, 200, queueView(m[1], core.queue.view(m[1]))); });
-  const queueWrite = async (ctx, id) => { needFull(ctx.key, 'Chained prompts'); await sessionFor(ctx.key, id); };
+  const queueWrite = async (ctx, id) => { needFull(ctx.key, 'Changing chained prompts'); await sessionFor(ctx.key, id); };
   route('POST', '/sessions/([0-9a-f-]{36})/queue', 'chat', async (req, res, ctx, m) => {
     await queueWrite(ctx, m[1]);
     const b = await body(req);
@@ -243,7 +243,7 @@ export function addMore(api, core) {
   // ---------- the plan's limits and the spending cap ----------
   route('GET', '/limits', 'read', (req, res) => {
     const l = core.limits.view(), g = core.guard.view();
-    const windows = Object.fromEntries(Object.entries(l.windows || {}).map(([name, w]) => [name, { percent: typeof w.utilization === 'number' ? Math.round(w.utilization * 100) : null, status: w.status || null, resetsAt: w.resetsAt ? iso(w.resetsAt * 1000) : null }]));
+    const windows = Object.fromEntries(Object.entries(l.windows || {}).map(([name, w]) => [name, { percent: typeof w.utilization === 'number' ? Math.round(w.utilization * 100) : null, status: w.status || null, resetsAt: w.resetsAt ? iso(w.resetsAt) : null }]));
     json(res, 200, {
       checkedAt: iso(l.at), status: l.status, windows,
       alerts: { on: !!g.limitAlerts, atPercent: g.level },
@@ -273,7 +273,7 @@ export function addMore(api, core) {
   route('GET', '/sessions/([0-9a-f-]{36})/shares', 'read', async (req, res, ctx, m) => { await sessionFor(ctx.key, m[1]); json(res, 200, { shares: core.shares.of(m[1]).map(r => shareView(r)) }); });
   // a link works for anyone who has it, and outlives the key: full-access keys only
   route('POST', '/sessions/([0-9a-f-]{36})/shares', 'chat', async (req, res, ctx, m) => {
-    needFull(ctx.key, 'Making a share link');
+    needFull(ctx.key, 'Making a share link', 'anyone with the link can read the chat, even after the key is revoked');
     await sessionFor(ctx.key, m[1]);
     if (!core.cfg.web || !core.cfg.publicHostname) throw apiErr(404, 'shares_off', 'Share links need the web app on your own hostname.');
     const b = await body(req);
@@ -281,8 +281,8 @@ export function addMore(api, core) {
     audit(ctx.ip, 'share_create', { ...who(ctx), sessionId: m[1], shareId: record.id, hours: b.hours ?? 24 });
     json(res, 201, shareView(record, `https://${core.cfg.publicHostname}/share/${token}`));
   });
-  route('DELETE', '/shares/([0-9a-f]{12})', 'chat', async (req, res, ctx, m) => {
-    needFull(ctx.key, 'Removing a share link');
+  route('DELETE', '/shares/([A-Za-z0-9_-]{1,40})', 'chat', async (req, res, ctx, m) => {
+    needFull(ctx.key, 'Removing a share link', 'share links belong to the owner');
     const r = core.shares.of().find(x => x.id === m[1]);
     if (!r) throw apiErr(404, 'share_not_found', 'No such share link.');
     await sessionFor(ctx.key, r.sessionId);

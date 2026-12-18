@@ -11,6 +11,8 @@
 //   --tools <list>               limited tools: answers straight away (as does a prompt starting "plain:")
 // Otherwise a turn asks to use Write and waits for the decision. Prompt prefixes for tests:
 //   slow:<ms>:   waits that long before answering (an interrupt ends the turn early)
+//   deaf:        never takes the prompt: no echo, no answer, an interrupt drops it (as Claude Code does with a
+//                prompt interrupted before it picked it up)
 //   limit:       fails like a plan's usage limit       signout:   fails like a signed-out CLI
 import fs from 'node:fs';
 import path from 'node:path';
@@ -81,6 +83,7 @@ rl?.on('line', line => {
   } else if (m.type === 'control_response') {
     pending?.(m.response.response); pending = null;
   } else if (m.type === 'user') {
+    if (/^deaf:/.test(textOf(m.message.content))) return;
     queue.push(m);
     next();
   }

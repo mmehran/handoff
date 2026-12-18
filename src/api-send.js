@@ -381,7 +381,7 @@ export function addSending(api, core) {
     });
     json(res, 200, { approvals: list });
   });
-  route('POST', '/approvals/([A-Za-z0-9_-]{6,40})', 'approve', async (req, res, ctx, m) => {
+  route('POST', '/approvals/([A-Za-z0-9_-]{1,60})', 'approve', async (req, res, ctx, m) => {
     const b = await readBody(req);
     const p = runner.permissions.get(m[1]);
     if (!p || p.external || !inScope(ctx.key, p.run.cwd)) throw apiErr(404, 'approval_not_found', 'No such request (or it was already answered).');

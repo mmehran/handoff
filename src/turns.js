@@ -380,6 +380,22 @@ export class TurnManager extends EventEmitter {
       for (const id of [...run.pending]) this.core.runner.decide(id, { allow: false, message: 'Interrupted' });
       this.core.runner.control(run, { subtype: 'interrupt' });
     }
+    // A prompt interrupted before Claude picked it up is dropped without an answer, so nothing would
+    // end the turn until the process closes (a minute or more, with the session's queue stuck
+    // behind it). If Claude never took it, or is idle again, it's over.
+    const check = n => {
+      const timer = setTimeout(() => {
+        if (!ACTIVE.has(t.status)) return;
+        if (!t.replayed || !run || run.status === 'exited' || this.core.runner.isIdle(run)) {
+          const others = run ? (this.byRun.get(run.runId) || []).some(x => x !== t && ACTIVE.has(x.status)) : true;
+          if (!t.replayed && run && !others) this.core.runner.settle(run);
+          this.finish(t, { status: 'interrupted' });
+        }
+        else if (n < 6) check(n + 1);
+      }, 2000);
+      timer.unref?.();
+    };
+    check(0);
     return true;
   }
   // a session was stopped: its queued turns are cancelled too
