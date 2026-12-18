@@ -176,6 +176,14 @@ export function createWeb(core, { log = console.log, preview = null } = {}) {
     audit(ctx.ip, 'api_key_create', { keyId: r.record.id, name: r.record.name, scopes: r.record.scopes });
     json(res, 200, r);
   });
+  route('PUT', /^\/api\/keys\/(key_[0-9a-f]{12})$/, async (req, res, ctx, m) => {
+    const b = await readJson(req);
+    reauth(b, ctx.ip);
+    const r = keys.update(m[1], b);
+    if (!r) return json(res, 404, { error: 'no such key' });
+    audit(ctx.ip, 'api_key_update', { keyId: r.id, name: r.name, scopes: r.scopes, modes: r.modes, projects: r.projects ? r.projects.length : 'all' });
+    json(res, 200, { record: r });
+  });
   route('DELETE', /^\/api\/keys\/(key_[0-9a-f]{12})$/, (req, res, ctx, m) => {
     const ok = keys.revoke(m[1]);
     audit(ctx.ip, 'api_key_revoke', { keyId: m[1] });

@@ -151,6 +151,19 @@ export class KeyStore {
     this.mutate(() => { this.keys.push(rec); });
     return { key, record: this.view(rec) };
   }
+  // change a key's settings; the key itself, its webhook secret and its history stay. Without
+  // expiresDays the expiry stays as it was. -> the key's view, or null
+  update(id, o) {
+    return this.mutate(() => {
+      const k = this.keys.find(x => x.id === id);
+      if (!k) return null;
+      const keep = o.expiresDays === undefined || o.expiresDays === null || o.expiresDays === '' || o.expiresDays === 'keep';
+      const s = this.settings({ ...o, name: o.name ?? k.name, expiresDays: keep ? undefined : o.expiresDays });
+      if (keep) s.expiresAt = k.expiresAt;
+      Object.assign(k, s, { updatedAt: Date.now() });
+      return this.view(k);
+    });
+  }
   revoke(id) { return this.mutate(() => { const n = this.keys.length; this.keys = this.keys.filter(k => k.id !== id); return this.keys.length < n; }); }
   revokeAll() { return this.mutate(() => { const n = this.keys.length; this.keys = []; return n; }); }
 

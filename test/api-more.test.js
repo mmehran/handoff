@@ -262,3 +262,19 @@ test('limits: reset times are real dates', async () => {
   assert.ok(y >= 2024 && y < 2100, l.windows.five_hour.resetsAt);
   assert.equal(l.windows.five_hour.percent, 40);
 });
+
+test('a key\'s settings can be changed: the same key, new permissions, expiry kept', async () => {
+  const made = core.keys.create({ name: 'editable', preset: 'automation', rateLimit: 600, expiresDays: 30 });
+  const before = core.keys.get(made.record.id);
+  assert.equal((await call(made.key, 'POST', '/schedules', { prompt: 'x', project: workA, when: { kind: 'once', at: '2031-01-01T09:00' } })).body.error.code, 'full_key_only');
+  const r = core.keys.update(made.record.id, { name: 'editable', preset: 'custom', scopes: ['read', 'chat', 'approve', 'files', 'git'], modes: ['manual', 'plan', 'acceptEdits', 'auto', 'dontAsk'], defaultMode: 'auto', tools: 'all', rateLimit: 600, expiresDays: 'keep' });
+  assert.equal(r.full, true);
+  assert.equal(r.expiresAt, before.expiresAt, 'expiry kept');
+  assert.equal(r.webhookSecret, before.webhookSecret);
+  const me = (await call(made.key, 'GET', '/me')).body.key;
+  assert.equal(me.full, true, 'the same key, at once');
+  assert.throws(() => core.keys.update(made.record.id, { scopes: ['nope'] }), /scopes/);
+  assert.equal(core.keys.get(made.record.id).scopes.includes('git'), true, 'a bad change changes nothing');
+  assert.equal(core.keys.update('key_000000000000', { name: 'x' }), null);
+  core.keys.revoke(made.record.id);
+});

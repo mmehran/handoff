@@ -542,6 +542,7 @@ async function showApiSettings() {
       h('div', { class: 's' }, `Last used ${k.lastUsedAt ? ago(k.lastUsedAt) : 'never'}${k.lastIp ? ` from ${k.lastIp}` : ''} · today ${k.today.turns} turn${k.today.turns === 1 ? '' : 's'}, ${money(k.today.costUsd)}${k.expiresAt ? ` · expires ${new Date(k.expiresAt).toLocaleDateString()}` : ''}`),
       h('div', { class: 'row' },
         h('button', { class: 'btn sm', onclick: () => { secret.hidden = !secret.hidden; } }, 'Webhook secret'),
+        h('button', { class: 'btn sm', onclick: () => keyForm(k) }, 'Edit'),
         h('button', { class: 'btn sm', onclick: () => { close(); showKeyActivity(k); } }, 'Activity'),
         h('button', { class: 'btn sm danger', onclick: async () => {
           if (!confirm(`Revoke "${k.name}"? Programs using it stop working at once.`)) return;
@@ -569,14 +570,17 @@ async function showApiSettings() {
       h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => keyForm() }, '＋ New key')));
   };
 
-  // the New key form: a preset fills it in, every field can still be changed
-  const keyForm = async () => {
+  // the New key form: a preset fills it in, every field can still be changed. With a key: its settings,
+  // to change them (the key itself stays the same)
+  const keyForm = async (k = null) => {
     const o = await optionsReady();
     const name = h('input', { type: 'text', placeholder: 'A name, e.g. iPhone shortcut', maxlength: '60' });
     const check = (label, on, title) => { const i = h('input', { type: 'checkbox' }); i.checked = !!on; return { i, el: h('label', { class: 'row', title }, i, h('span', {}, label)) }; };
     const scopes = Object.fromEntries(info.scopes.map(s => [s, check(SCOPE_LABELS[s] || s, false, s === 'git' && !info.git ? 'Git actions are turned off in this Handoff (HANDOFF_GIT_ACTIONS)' : s === 'files' && !info.files ? 'The file browser is turned off in this Handoff (HANDOFF_FILE_BROWSER)' : '')]));
     const allProjects = check('Every project', true);
-    const projects = info.projects.map(p => ({ cwd: p.cwd, ...check(`${p.name} · ${p.cwd}`, false) }));
+    // the key's own folders stay on the list even if they aren't projects (yet)
+    const extra = (k?.projects || []).filter(x => !info.projects.some(p => p.cwd.toLowerCase() === x.toLowerCase())).map(cwd => ({ cwd, name: cwd.split(/[\\/]/).pop() }));
+    const projects = [...info.projects, ...extra].map(p => ({ cwd: p.cwd, ...check(`${p.name} · ${p.cwd}`, false) }));
     const projectList = h('div', { class: 'list checks', hidden: true }, ...projects.map(p => p.el));
     allProjects.i.addEventListener('change', () => { projectList.hidden = allProjects.i.checked; syncModes(); });
     const tools = h('select', {}, ...info.tools.map(t => h('option', { value: t }, TOOL_LABELS[t] || t)));
@@ -600,7 +604,7 @@ async function showApiSettings() {
     const alerts = check('Also alert my phone when its tasks finish or fail (approvals always alert)', false);
     const num = (ph, v) => h('input', { type: 'text', inputmode: 'decimal', placeholder: ph, value: v ?? '' });
     const rate = num('Requests a minute (30)', 30), turns = num('Turns at once (2)', 2), budget = num('Daily budget in USD (optional)');
-    const expires = h('select', {}, ...[['', 'Never expires'], ['30', 'Expires in 30 days'], ['90', 'Expires in 90 days'], ['365', 'Expires in a year']].map(([v, l]) => h('option', { value: v }, l)));
+    const expires = h('select', {}, ...[...(k ? [['keep', k.expiresAt ? `Keep: expires ${new Date(k.expiresAt).toLocaleDateString()}` : 'Keep: never expires']] : []), ['', k?.expiresAt ? 'Never expires (from now on)' : 'Never expires'], ['30', 'Expires in 30 days'], ['90', 'Expires in 90 days'], ['365', 'Expires in a year']].map(([v, l]) => h('option', { value: v }, l)));
     const help = h('div', { class: 'muted small' });
     const seg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Kind of key' });
     let preset = 'automation';
@@ -625,18 +629,19 @@ async function showApiSettings() {
       if (chosenProjects && !chosenProjects.length) return toast('Tick at least one project, or "Every project"');
       create.disabled = true;
       try {
-        const r = await api('POST', '/api/keys', {
+        const r = await api(k ? 'PUT' : 'POST', k ? `/api/keys/${k.id}` : '/api/keys', {
           name: name.value, preset, scopes: info.scopes.filter(s => scopes[s].i.checked), projects: chosenProjects,
           tools: tools.value, modes: info.modes.filter(m => modes[m].i.checked), defaultMode: defaultMode.value,
           defaults: { model: model.value || undefined, effort: effort.value || undefined, plain: plain.i.checked || undefined, language: language.value.trim() || undefined, length: length.value || undefined },
-          alerts: alerts.i.checked, rateLimit: rate.value, maxTurns: turns.value, dailyBudgetUsd: budget.value || undefined, expiresDays: expires.value || undefined,
+          alerts: alerts.i.checked, rateLimit: rate.value, maxTurns: turns.value, dailyBudgetUsd: budget.value || undefined, expiresDays: expires.value === 'keep' ? 'keep' : expires.value || undefined,
           ...reauthBody(auth)
         });
-        showOnce(r);
+        if (k) { toast(`"${r.record.name}" updated`); await load(); } else showOnce(r);
       } catch (x) { toast(x.message, 6000); create.disabled = false; }
-    } }, 'Create key');
+    } }, k ? 'Save changes' : 'Create key');
     say(
-      h('div', { class: 'label' }, 'New key'), name,
+      h('div', { class: 'label' }, k ? `Edit "${k.name}"` : 'New key'), name,
+      ...(k ? [h('div', { class: 'muted small' }, 'The key stays the same: programs using it get the new settings at once.')] : []),
       h('div', { class: 'label' }, 'Kind'), seg, help,
       h('div', { class: 'label' }, 'It may'), h('div', { class: 'list checks' }, ...info.scopes.map(s => scopes[s].el)),
       h('div', { class: 'label' }, 'Projects'), allProjects.el, projectList,
@@ -646,8 +651,21 @@ async function showApiSettings() {
       h('div', { class: 'label' }, 'Alerts and limits'), alerts.el, rate, turns, budget, expires,
       h('div', { class: 'muted small' }, 'Keys are for your own programs and devices. Sharing access to your Claude plan with other people can break its terms.'),
       h('div', { class: 'row' }, auth, create, h('button', { class: 'btn', onclick: () => render() }, 'Cancel')));
-    apply('automation');
-    name.focus();
+    if (!k) { apply('automation'); name.focus(); return; }
+    // fill in the key's own settings
+    preset = info.presets[k.preset] ? k.preset : 'custom';
+    for (const b of seg.children) b.classList.toggle('on', b.dataset.id === preset);
+    help.textContent = PRESET_HELP[preset] || '';
+    name.value = k.name;
+    for (const s of info.scopes) scopes[s].i.checked = k.scopes.includes(s);
+    allProjects.i.checked = !k.projects; projectList.hidden = !k.projects;
+    for (const p of projects) p.i.checked = !!k.projects?.some(x => x.toLowerCase() === p.cwd.toLowerCase());
+    tools.value = k.tools;
+    for (const m of info.modes) modes[m].i.checked = k.modes.includes(m);
+    syncModes(); defaultMode.value = k.defaultMode;
+    model.value = k.defaults?.model || ''; effort.value = k.defaults?.effort || ''; plain.i.checked = !!k.defaults?.plain;
+    language.value = k.defaults?.language || ''; length.value = k.defaults?.length || '';
+    alerts.i.checked = !!k.alerts; rate.value = k.rateLimit ?? 30; turns.value = k.maxTurns ?? 2; budget.value = k.dailyBudgetUsd ?? '';
   };
 
   // the key itself, shown this once
