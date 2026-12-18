@@ -4,6 +4,7 @@
 
 ### Added
 - **Send a test** on the Laptop page: a made-up approval that shows in Handoff and on your phone and waits for your answer, even while you're using the laptop. Nothing runs, whatever you answer.
+- **An Anthropic-compatible endpoint**: `POST /api/v1/messages` in the Messages API's shapes (replies, streaming events, errors), so the official Anthropic SDKs work with base URL `https://<host>/api` and a Handoff key. `GET /models` answers in both OpenAI's and Anthropic's shapes, and `GET /models/{id}` is new. See docs/api.md section 10b.
 - **The API covers the rest of the web app** (docs/api.md section 14): scheduled prompts; a chat's context % and compact; following any chat live (Desktop and terminal ones too) and an event stream of every alert; an account-wide webhook per key; chained prompts; renaming, pinning, tagging and archiving; Markdown export and share links; the plan's limits and spending cap; sub-agents. Changing schedules, compacting and chained prompts take a full-access key. The Python and JavaScript clients have them too.
 - Menu → **Approvals from laptop chats**: the Off / When I'm away / Always switch, the hook and Send a test, one tap from the menu (also still on the Laptop page).
 

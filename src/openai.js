@@ -1,30 +1,14 @@
 // An OpenAI-compatible endpoint: POST /api/v1/chat/completions (and GET /api/v1/models, in api.js),
 // so chat apps and the OpenAI SDKs work with base URL https://<host>/api/v1 and a Handoff key.
 //
-// Which session a request continues:
-//   - X-Handoff-Session: <id> | new (or metadata.handoff_session); the project from X-Handoff-Project
-//   - otherwise by its last assistant message: Handoff remembers a hash of every reply it gave and
-//     the session it came from, so a chat app that resends the whole history continues that session
-//     with just the new message. Anything else (an edited or regenerated chat) starts a new session,
-//     with the earlier messages put into its first prompt. System messages don't count (they often
-//     change every time), and become `system` on a new session.
-// A request repeated while its turn is still going (the SDK retries one that seems to hang) joins
-// that turn instead of sending the prompt again.
+// Which session a request continues, and repeated requests: see chat-compat.js (shared with /messages).
 //
 // Replies: without streaming, headers go out after 20 s and spaces follow every 15 s (spaces before
 // JSON are still JSON), so Cloudflare doesn't cut a long answer; with streaming, chunks then [DONE],
 // keep-alives as SSE comments only. Claude's steps go out as reasoning_content.
-import fs from 'node:fs';
-import path from 'node:path';
-import crypto from 'node:crypto';
-import { DATA_DIR } from './config.js';
 import { ACTIVE } from './turns.js';
 import { apiErr, sendError } from './api-util.js';
-import { UUID_RE } from './store.js';
-
-const FILE = path.join(DATA_DIR, 'api-conversations.json');
-const KEEP = 2000;
-const hash = s => crypto.createHash('sha256').update(String(s).replace(/\s+/g, ' ').trim()).digest('hex').slice(0, 32);
+import { chatCompat } from './chat-compat.js';
 const EFFORT = { minimal: 'low', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' };
 const oaiErr = (status, code, message, param) => apiErr(status, code, message, { type: status === 401 ? 'authentication_error' : 'invalid_request_error', param: param || null });
 
@@ -48,35 +32,12 @@ function partsOf(content, role) {
   return out;
 }
 
-export function addOpenAI(api, core) {
-  const { keys } = core;
+export function addOpenAI(api) {
   const { route, turns } = api;
-  // reply hash -> session, and each session's latest reply hash
-  let conv = { replies: {}, latest: {} };
-  try { conv = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { /* none yet */ }
-  let writeTimer = null;
-  const save = () => {
-    if (writeTimer) return;
-    writeTimer = setTimeout(() => {
-      writeTimer = null;
-      const ids = Object.keys(conv.replies);
-      if (ids.length > KEEP) for (const h of ids.slice(0, ids.length - KEEP)) delete conv.replies[h];
-      try { fs.writeFileSync(FILE, JSON.stringify(conv), { mode: 0o600 }); } catch { /* kept in memory */ }
-    }, 1000);
-    writeTimer.unref?.();
-  };
-  const remember = (keyId, sessionId, reply) => {
-    if (!sessionId || !reply) return;
-    const h = hash(reply);
-    conv.replies[h] = { sessionId, keyId, at: Date.now() };
-    conv.latest[sessionId] = h;
-    save();
-  };
-  const recent = new Map(); // repeats of a request -> the turn already answering it
+  const compat = api.chatCompat ||= chatCompat(api);
 
   route('POST', '/chat/completions', 'chat', async (req, res, ctx) => {
     const b = await api.readBody(req, 72 * 1024 * 1024);
-    const k = ctx.key;
     if ((Array.isArray(b.tools) && b.tools.length) || (Array.isArray(b.functions) && b.functions.length)) {
       throw oaiErr(400, 'tools_not_supported', 'Function calling isn\'t supported: Claude Code uses its own tools on the computer.', 'tools');
     }
@@ -84,67 +45,23 @@ export function addOpenAI(api, core) {
     const messages = Array.isArray(b.messages) ? b.messages : [];
     const last = messages[messages.length - 1];
     if (!last || last.role !== 'user') throw oaiErr(400, 'invalid_messages', '"messages" must end with a user message.', 'messages');
+    if (b.reasoning_effort && !EFFORT[b.reasoning_effort]) throw oaiErr(400, 'invalid_effort', `reasoning_effort is one of ${Object.keys(EFFORT).join(', ')}.`, 'reasoning_effort');
     const meta = b.metadata && typeof b.metadata === 'object' ? b.metadata : {};
     const hdr = name => String(req.headers[name] || '').trim();
-    const sessionSpec = hdr('x-handoff-session') || meta.handoff_session || '';
-    const project = hdr('x-handoff-project') || meta.handoff_project || '';
     const system = messages.filter(m => m.role === 'system' || m.role === 'developer').map(m => partsOf(m.content, m.role).text).filter(Boolean).join('\n\n');
-    const convo = messages.filter(m => m.role === 'user' || m.role === 'assistant');
-    const lastAssistant = [...convo].reverse().find(m => m.role === 'assistant');
-    const now = partsOf(last.content, 'user');
-
-    // a repeat of a request still being answered joins it
-    const repeatKey = `${k.id}:${hash([sessionSpec, lastAssistant ? hash(partsOf(lastAssistant.content).text) : '', now.text, now.images.length, now.files.length].join('|'))}`;
-    const prev = recent.get(repeatKey);
-    if (prev && Date.now() - prev.at < 30 * 60e3) {
-      const t = await prev.turn.catch(() => null); // it may still be starting
-      if (t && (ACTIVE.has(t.status) || Date.now() - t.endedAt < 60e3)) return reply(req, res, ctx, t, b);
-    }
-    // noted before anything is awaited, so a repeat arriving while this one starts joins it
-    const starting = start();
-    starting.catch(() => {});
-    recent.set(repeatKey, { at: Date.now(), turn: starting });
-    if (recent.size > 1000) recent.delete(recent.keys().next().value);
-    let t;
-    try { t = await starting; } catch (e) { recent.delete(repeatKey); throw e; }
-    const off = turns.listen(t, ev => { if (ev.event === 'done') { off(); remember(k.id, t.save ? t.sessionId : null, answerOf(t)); } });
-    if (!ACTIVE.has(t.status)) { off(); if (t.status === 'done') remember(k.id, t.sessionId, answerOf(t)); }
+    const convo = messages.filter(m => m.role === 'user' || m.role === 'assistant').map(m => ({ role: m.role, ...partsOf(m.content, m.role) }));
+    const rf = b.response_format;
+    const t = await compat.begin(ctx, convo, {
+      style: 'openai', err: oaiErr, system, model: b.model, effort: b.reasoning_effort ? EFFORT[b.reasoning_effort] : undefined,
+      sessionSpec: hdr('x-handoff-session') || meta.handoff_session || '', project: hdr('x-handoff-project') || meta.handoff_project || '',
+      schema: rf?.type === 'json_schema' && rf.json_schema?.schema ? rf.json_schema.schema : undefined,
+      language: hdr('x-handoff-language') || meta.handoff_language, length: hdr('x-handoff-length') || meta.handoff_length
+    });
     return reply(req, res, ctx, t, b);
-
-    async function start() {
-    // where it goes
-    let target, history = '';
-    if (sessionSpec && sessionSpec !== 'new') {
-      if (!UUID_RE.test(sessionSpec)) throw oaiErr(400, 'invalid_session', 'X-Handoff-Session is a session id, or "new".');
-      target = await api.targets.sessionTarget(k, sessionSpec);
-    } else {
-      const known = !sessionSpec && lastAssistant ? conv.replies[hash(partsOf(lastAssistant.content).text)] : null;
-      if (known && known.keyId === k.id && conv.latest[known.sessionId] === hash(partsOf(lastAssistant.content).text)) {
-        try { target = await api.targets.sessionTarget(k, known.sessionId); } catch { target = null; }
-      }
-      if (!target) {
-        target = await api.targets.newTarget(k, { project });
-        const earlier = convo.slice(0, -1);
-        if (earlier.length) history = 'Earlier in this conversation:\n\n' + earlier.map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${partsOf(m.content, m.role).text}`).join('\n\n') + '\n\nNow:\n';
-      }
-    }
-    const body = {
-      prompt: history + now.text, images: now.images, files: now.files.length ? now.files : undefined,
-      model: b.model, effort: b.reasoning_effort ? EFFORT[b.reasoning_effort] : undefined,
-      language: hdr('x-handoff-language') || meta.handoff_language || undefined, length: hdr('x-handoff-length') || meta.handoff_length || undefined
-    };
-    if (target.kind === 'new') {
-      if (system) body.system = system;
-      const rf = b.response_format;
-      if (rf?.type === 'json_schema' && rf.json_schema?.schema) body.schema = rf.json_schema.schema;
-    }
-    if (b.reasoning_effort && !EFFORT[b.reasoning_effort]) throw oaiErr(400, 'invalid_effort', `reasoning_effort is one of ${Object.keys(EFFORT).join(', ')}.`, 'reasoning_effort');
-    return api.startTurn(await api.prepare(ctx, body, { target }));
-    }
   });
 
   // every text block of the turn, the same with or without streaming
-  const answerOf = t => (t.messages.length ? t.messages.join('\n\n') : t.text) || '';
+  const answerOf = compat.answerOf;
   const created = t => Math.floor(t.createdAt / 1000);
   const usageOf = t => {
     const u = t.usage || {};

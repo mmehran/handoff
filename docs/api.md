@@ -263,6 +263,37 @@ print(r.choices[0].message.content)
 - **Repeats:** a request repeated while it's still being answered (an SDK retry) joins that answer.
 - **Open WebUI** (or LibreChat and the like): add an OpenAI connection with the base URL above and a **Chat app** key. Side requests such as titles and tags start short sessions in that key's folder, never in your projects; point them at a quick model (e.g. `haiku`) in the app's settings, or turn them off.
 
+## 10b. Anthropic-compatible endpoint
+
+`POST /messages`, with `GET /models` and `GET /models/{id}`. The official Anthropic SDKs work with base URL
+`https://claude.example.com/api` (they add `/v1/messages`) and your Handoff key, sent as `x-api-key`:
+
+```python
+import anthropic
+client = anthropic.Anthropic(base_url="https://claude.example.com/api", api_key="hk_…")
+r = client.messages.create(model="sonnet", max_tokens=1024, messages=[{"role": "user", "content": "Explain this repo"}])
+print(r.content[0].text)
+```
+
+```js
+import Anthropic from '@anthropic-ai/sdk';
+const client = new Anthropic({ baseURL: 'https://claude.example.com/api', apiKey: 'hk_…' });
+const stream = client.messages.stream({ model: 'sonnet', max_tokens: 1024, messages: [{ role: 'user', content: 'Hi' }] });
+stream.on('text', t => process.stdout.write(t));
+```
+
+- **Shapes:** requests, replies (`type: "message"`, `content` blocks, `stop_reason`, `usage`), streaming events
+  (`message_start`, `content_block_start`/`_delta`/`_stop`, `message_delta`, `message_stop`, `ping`) and errors
+  (`{"type": "error", "error": {"type": "authentication_error", …}}`) are the Messages API's. Replies also carry `handoff`
+  (turn, session, cost, link), as on `/chat/completions`.
+- **Conversations:** as section 10: the whole history sent again continues the same session; `X-Handoff-Session`,
+  `X-Handoff-Project` or `metadata.handoff_session`/`handoff_project` pick one. `system` is the system prompt of a new session.
+- **What's taken:** text, base64 images, PDFs (base64) and text documents; `effort` (`output_config.effort`);
+  `thinking` on returns Claude's steps (the tools it ran) as a `thinking` block. `max_tokens`, `temperature`, `top_p`,
+  `top_k` and `stop_sequences` are accepted and ignored: Claude Code decides.
+- **What isn't:** your own `tools` (Claude Code uses its own on the computer), image or document URLs, ending with an
+  assistant message (pre-filling), and `POST /messages/count_tokens` (`501`).
+
 ## 11. Ready-made clients
 
 In [`clients/`](../clients). One file each, no packages. Download straight from GitHub (`https://raw.githubusercontent.com/mmehran/handoff/main/clients/<file>`):

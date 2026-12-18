@@ -16,6 +16,7 @@ import { addWebhooks } from './webhooks.js';
 import { addOpenAI } from './openai.js';
 import { addCompare } from './compare.js';
 import { addMore } from './api-more.js';
+import { addAnthropic, sendAnthropicError, anthropicModelFields } from './anthropic.js';
 import { openapiSpec, docsPage, docsScript, DOCS_CSP } from './openapi.js';
 
 export { API_PREFIX, apiErr, sendError, isWithin };
@@ -110,9 +111,10 @@ export function createApi(core, { log = console.log } = {}) {
   // OpenAI tools understand it too, with Handoff's own fields next to it.
   route('GET', '/models', 'read', async (req, res, ctx) => {
     const o = await runner.options();
+    const list = o.models.map(m => ({ id: m.value, object: 'model', created: 0, owned_by: 'anthropic', name: m.displayName, description: m.description || '', efforts: m.supportsEffort ? (m.supportedEffortLevels?.length ? m.supportedEffortLevels : EFFORTS) : [] }));
     json(res, 200, {
       object: 'list',
-      data: o.models.map(m => ({ id: m.value, object: 'model', created: 0, owned_by: 'anthropic', name: m.displayName, description: m.description || '', efforts: m.supportsEffort ? (m.supportedEffortLevels?.length ? m.supportedEffortLevels : EFFORTS) : [] })),
+      ...anthropicModelFields(list), // the same list in Anthropic's shape too (type, display_name, has_more…)
       efforts: EFFORTS, modes: ctx.key.modes, defaultMode: ctx.key.defaultMode, tools: TOOL_PRESETS.slice(TOOL_PRESETS.indexOf(ctx.key.tools)), fromCli: o.fromCli
     });
   });
@@ -196,6 +198,14 @@ export function createApi(core, { log = console.log } = {}) {
     json(res, 200, a);
   });
 
+  // one model, for Anthropic's models.retrieve (and OpenAI's)
+  route('GET', '/models/([A-Za-z0-9._\\-\\[\\]]{1,80})', 'read', async (req, res, ctx, m) => {
+    const o = await runner.options();
+    const x = o.models.find(y => y.value === m[1]);
+    if (!x) throw apiErr(404, 'unknown_model', `No model "${m[1]}". GET /models lists them.`);
+    json(res, 200, { id: x.value, type: 'model', object: 'model', display_name: x.displayName || x.value, name: x.displayName || x.value, created_at: '1970-01-01T00:00:00Z', created: 0, owned_by: 'anthropic' });
+  });
+
   // ---------- search ----------
   const searchFor = async (ctx, sessionId) => {
     if (!core.search) throw apiErr(404, 'search_off', 'Search is turned off in this Handoff (HANDOFF_SEARCH).');
@@ -214,7 +224,7 @@ export function createApi(core, { log = console.log } = {}) {
     if (!origin || !cfg.apiCors?.includes(origin)) return false;
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization, X-Api-Key, Content-Type, Idempotency-Key, X-Handoff-Session, X-Handoff-Project, X-Handoff-Language, X-Handoff-Length');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, X-Api-Key, Content-Type, Idempotency-Key, X-Handoff-Session, X-Handoff-Project, X-Handoff-Language, X-Handoff-Length, Anthropic-Version, Anthropic-Beta, Anthropic-Dangerous-Direct-Browser-Access');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader('Access-Control-Expose-Headers', 'Location, Retry-After');
     res.setHeader('Access-Control-Max-Age', '600');
@@ -233,6 +243,8 @@ export function createApi(core, { log = console.log } = {}) {
     const allowed = cors(req, res);
     if (req.method === 'OPTIONS') { res.writeHead(allowed ? 204 : 403); return res.end(); }
     let key = null;
+    // the Messages API's own error shape on /messages (the Anthropic SDKs read it)
+    const anthropicErrors = url.pathname === `${API_PREFIX}/messages` || url.pathname.startsWith(`${API_PREFIX}/messages/`);
     try {
       if (!cfg.api) throw apiErr(404, 'api_off', 'The API is turned off in this Handoff (HANDOFF_API).');
       let route = null, m = null, pathOk = false;
@@ -259,7 +271,7 @@ export function createApi(core, { log = console.log } = {}) {
       await route.handler(req, res, ctx, m);
     } catch (e) {
       if (!e.status) log('error', e);
-      if (!res.headersSent) sendError(res, e);
+      if (!res.headersSent) (anthropicErrors ? sendAnthropicError : sendError)(res, e);
       else res.end();
     } finally {
       if (key) {
@@ -275,6 +287,7 @@ export function createApi(core, { log = console.log } = {}) {
   addWebhooks(api, core);           // calls to a program's own address as turns need approval and end (webhooks.js)
   addOpenAI(api, core);             // POST /chat/completions for OpenAI-style clients (openai.js)
   addCompare(api, core);            // POST /compare: one prompt, 2-3 models, side by side (compare.js)
+  addAnthropic(api);                // POST /messages for Anthropic SDKs and Messages API apps (anthropic.js)
   addMore(api, core);               // schedules, context and compact, live streams, account webhooks, queue, organise, limits, sub-agents, export and shares (api-more.js)
   return api;
 }
