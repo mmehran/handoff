@@ -20,7 +20,7 @@ Manage it with the same script. Run these from the Handoff folder, each with `po
 | Command | What it does |
 |---|---|
 | `scripts\autostart.ps1 start` | Starts Handoff now and re-enables the task. |
-| `scripts\autostart.ps1 stop` | Disables the task, so neither the 5-minute check nor your next logon brings Handoff back, then ends Handoff and everything it started (cloudflared, any `claude` sessions it was running). It stays off until `start`. |
+| `scripts\autostart.ps1 stop` | Disables the task, so neither the 5-minute check nor your next logon brings Handoff back, then ends Handoff and everything it started (cloudflared, any `claude` sessions it was running), except Docker Desktop if self-repair started it. It stays off until `start`. |
 | `scripts\autostart.ps1 restart` | Stop, then start. Use it after editing `.env` or pulling new code. |
 | `scripts\autostart.ps1 status` | Shows the task state, whether Handoff is running, and the current address. |
 | `scripts\autostart.ps1 uninstall` | Stops Handoff and removes the task. |

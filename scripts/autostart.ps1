@@ -28,14 +28,25 @@ function Get-HandoffProcesses {
   @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like $pattern })
 }
 
+# A Handoff process and everything it started (cloudflared, claude sessions), except Docker Desktop and
+# what runs under it: self-repair may have started it, and ending it would end every container on this PC.
+function Get-Tree($p, $all) {
+  $p
+  foreach ($c in $all) {
+    # Windows reuses process ids: something older than $p isn't its child
+    if ($c.ParentProcessId -eq $p.ProcessId -and $c.CreationDate -ge $p.CreationDate -and $c.Name -ne 'Docker Desktop.exe') { Get-Tree $c $all }
+  }
+}
+
 function Stop-Handoff {
   if (Get-Task) {
     Stop-ScheduledTask -TaskName $TaskName                 # ends the hidden console window
     Disable-ScheduledTask -TaskName $TaskName | Out-Null   # keeps the 5-minute check from starting it again
   }
   $procs = @(Get-HandoffProcesses)
-  # /T also ends its children: cloudflared and any claude sessions Handoff started
-  foreach ($p in $procs) { taskkill.exe /PID $p.ProcessId /T /F 2>&1 | Out-Null }
+  $all = @(Get-CimInstance Win32_Process)
+  $tree = @($procs | ForEach-Object { Get-Tree $_ $all })
+  foreach ($p in $tree) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } # some end with their parent
   Write-Host "Stopped ($($procs.Count) Handoff process(es) ended)."
 }
 

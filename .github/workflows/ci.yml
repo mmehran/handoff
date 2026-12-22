@@ -57,3 +57,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./test/autostart-ci.ps1
+      - name: Windows, stopping leaves Docker Desktop running
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./test/autostart-docker.ps1
