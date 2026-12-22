@@ -13,6 +13,7 @@
 //   slow:<ms>:   waits that long before answering (an interrupt ends the turn early)
 //   deaf:        never takes the prompt: no echo, no answer, an interrupt drops it (as Claude Code does with a
 //                prompt interrupted before it picked it up)
+//   args:        answers with its own options and environment
 //   limit:       fails like a plan's usage limit       signout:   fails like a signed-out CLI
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,7 +23,7 @@ import readline from 'node:readline';
 const args = process.argv.slice(2);
 const opt = n => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : null; };
 if (args.includes('--help')) {
-  process.stdout.write(['Usage: claude [options]', '  --add-dir <directories...>', '  --allowedTools <tools...>', '  --append-system-prompt <prompt>',
+  process.stdout.write(['Usage: claude [options]', '  --safe-mode', '  --disable-slash-commands', '  --setting-sources <sources>', '  --add-dir <directories...>', '  --allowedTools <tools...>', '  --append-system-prompt <prompt>',
     '  --disallowedTools <tools...>', '  --include-partial-messages', '  --json-schema <schema>', '  --max-budget-usd <amount>',
     '  --no-session-persistence', '  --replay-user-messages', '  --settings <file-or-json>', '  --strict-mcp-config', '  --tools <tools...>', ''].join('\n'));
   process.exit(0);
@@ -127,6 +128,13 @@ async function turn(m) {
   if (aborted) { abort = null; return finish('', { isError: true, subtype: 'error_during_execution' }); }
   if (/^(slow:\d+:)?limit:/.test(text)) { abort = null; say('You\'ve hit your limit · resets 6pm'); return finish('You\'ve hit your limit · resets 6pm', { isError: true }); }
   if (/^(slow:\d+:)?signout:/.test(text)) { abort = null; return finish('Not logged in · Please run /login', { isError: true }); }
+
+  // a "/" first is a command, never a question (Claude Code drops it when commands are off)
+  if (noTools && text.startsWith('/')) { abort = null; return finish(`${text.split(' ')[0]} isn't available in this environment.`); }
+  if (/^args:/.test(text)) {
+    const answer = JSON.stringify({ args, env: { attachments: process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS || null } });
+    say(answer); abort = null; return finish(answer);
+  }
 
   // "/compact [focus]": what Claude Code writes when it compacts
   if (/^\/compact\b/.test(text)) {

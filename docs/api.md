@@ -32,7 +32,7 @@ It's one of Handoff's three parts (see [Choosing what to run](services.md)). Lik
 | Scopes | `read` (projects, sessions, messages, search, models), `chat` (send prompts), `approve` (allow or deny requests, answer questions), `files` (files and changes; with every project, the computer's folders), `git` (commit, push, discard; needs `HANDOFF_GIT_ACTIONS`) | read, chat |
 | Projects | every project, or chosen folders | every project |
 | Modes | which permission modes it may use, and its default: `manual` (approvals come to your phone), `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`. Auto and Bypass are only for keys with every project; Bypass also needs `HANDOFF_ALLOW_BYPASS` | manual |
-| Tools | `all`, `readOnly` (Read, Glob, Grep, WebSearch, WebFetch; no MCP servers) or `none` (just talk) | all |
+| Tools | `all`, `readOnly` (Read, Glob, Grep, WebSearch, WebFetch; no MCP servers) or `none` (just talk: see below) | all |
 | Defaults | model, effort, plain-text answers, answer language and length | Claude Code's |
 | Alerts | also alert your phone when its tasks finish (approvals always alert) | off |
 | Limits | requests a minute (30), turns at once (2), a daily budget in USD | as shown |
@@ -42,6 +42,8 @@ It's one of Handoff's three parts (see [Choosing what to run](services.md)). Lik
 - **Phone shortcut:** read and chat, read-only tools, `haiku`, low effort, plain text.
 - **Automation:** read, chat, approve and files, all tools, approvals to your phone.
 - **Chat app:** read and chat, no tools.
+
+**Without tools (`none`)** a prompt is only text. Claude can't run or open anything, and Claude Code doesn't either: `@file` mentions and `/commands` in the text aren't followed, and the computer's `CLAUDE.md`, hooks, plugins and settings aren't loaded. Your `system` replaces Claude Code's own system prompt. (A copy of an existing session keeps the system prompt that session started with.) An `@path` outside the session's folder is still refused, as for any key. Claude Code still tells the model the working folder and operating system, and the account's email where it's signed in with an account. An older Claude Code that can't do this is refused (`501`). That mentions aren't followed rests on a Claude Code setting Handoff can't check for, so after updating Claude Code, put a file in the key's folder and ask about it once with `@"name.txt"`: Claude must not know what's in it.
 
 A key with every scope, project, mode and tool is **full**. Any other key is **limited**: it never writes into a session it didn't start, but answers in its own copy (see section 7).
 
@@ -102,7 +104,7 @@ curl -X PUT $H/selection -H "Authorization: Bearer $K" -d '{"session": "<session
 | `project` | a project key, full path or unique name. Without it, new sessions run in the key's own folder under `HANDOFF_API_DIR` (`~/Handoff chats`), never in your projects |
 | `worktree` | `true` or a name: the session gets its own git worktree and branch |
 | `tools` | `all`, `readOnly` or `none` (no wider than the key's) |
-| `system` | extra instructions |
+| `system` | extra instructions (with `none` tools: the whole system prompt) |
 | `schema` | a JSON Schema: the answer comes back as structured JSON in `json` |
 | `maxBudgetUsd` | a spending cap for that process |
 | `save` | `false`: nothing is saved, for one-off questions; `sessionId` is `null` |

@@ -88,12 +88,13 @@ test('files that can\'t be sent, and @paths outside the session\'s folder, are r
   assert.equal(docx.body.error.code, 'needs_tools');
   const huge = await call(full.key, 'POST', '/chat', { prompt: 'x', session: 'new', files: [{ name: 'big.txt', data: b64('y'.repeat(1.2 * 1024 * 1024)) }] });
   assert.equal(huge.status, 413, 'HANDOFF_API_UPLOAD_MB is 1 here');
-  for (const p of ['read @../../secret.txt', `read @${path.join(tmp, 'data', 'api-keys.json')}`, 'read @~/.ssh/id_rsa']) {
+  for (const p of ['read @../../secret.txt', `read @${path.join(tmp, 'data', 'api-keys.json')}`, 'read @~/.ssh/id_rsa',
+    'read @"../../a secret.txt"', 'read @".."', 'read @"x @../../secret.txt"', 'read。@../../secret.txt', "read @x'y/../../../secret.txt", 'read @../secret.txt#/../repo/app.js']) {
     const r = await call(full.key, 'POST', '/chat', { prompt: p, project: repo, session: 'new' });
     assert.equal(r.status, 400, p);
     assert.equal(r.body.error.code, 'mention_outside', p);
   }
-  const fine = await call(full.key, 'POST', '/chat', { prompt: 'plain: look at @app.js and email me@example.com', project: repo, session: 'new' });
+  const fine = await call(full.key, 'POST', '/chat', { prompt: 'plain: look at @app.js, @"app.js" and `@app.js`, and email me@example.com', project: repo, session: 'new' });
   assert.equal(fine.body.status, 'done', fine.text);
 });
 

@@ -87,10 +87,12 @@ export function addFiles(api, core) {
     return list.map(f => ({ ...f, name: path.basename(String(f.name).replace(/\\/g, '/')) || 'file', ...kindOf(f) }));
   }
 
-  // @tokens in the prompt that look like paths: inside the session's folder only
+  // @tokens in the prompt that look like paths: inside the session's folder only. Found the way Claude
+  // Code finds them: @"a path" and @path separately (one can sit inside the other), also after 。、？！
   function checkMentions(text, cwd, names) {
-    for (const m of String(text).matchAll(/(^|\s)@([^\s"'`<>]+)/g)) {
-      const token = m[2].replace(/[),.;:!?]+$/, '');
+    const found = re => [...String(text).matchAll(re)].map(m => m[1]);
+    const tokens = [...found(/(?<![^\s。、？！])@"([^"]+)"/g), ...found(/(?<![^\s。、？！])@([^\s"]\S*)/g).map(t => t.replace(/[),.;:!?]+$/, ''))];
+    for (const token of tokens.flatMap(t => [t, t.split('#')[0]])) { // "#L10" after a path isn't part of it
       if (names.has(token)) continue;
       if (!/[\\/]|^\.|^~|^[A-Za-z]:/.test(token)) continue; // @someone, not a path
       const p = token.startsWith('~') ? path.join(os.homedir(), token.slice(1)) : path.resolve(cwd, token);

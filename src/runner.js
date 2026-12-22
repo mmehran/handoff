@@ -15,9 +15,16 @@ export const PERMISSION_MODES = ['manual', 'acceptEdits', 'plan', 'auto', 'dontA
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 // the tools a "read only" API key's sessions get
 export const READ_ONLY_TOOLS = 'Read,Glob,Grep,WebSearch,WebFetch';
+// the system prompt of a run without tools, when the caller gives none
+const NO_TOOLS_SYSTEM = 'You are Claude, a helpful assistant made by Anthropic. Answer from what you know and what the conversation says: you have no tools here.';
 // what a process was started with that a later prompt can't change; null for ordinary processes
 const limitsOf = api => (api && (api.tools !== 'all' || api.system || api.schema || api.maxBudgetUsd || api.save === false)
   ? JSON.stringify([api.keyId, api.tools, api.system || '', api.schema || '', api.maxBudgetUsd || 0, api.save !== false]) : null);
+// what keeps the computer out of a run without tools (see spawn); a Claude Code without them is refused
+const SEAL = ['--safe-mode', '--disable-slash-commands', '--setting-sources', '--strict-mcp-config'];
+// Without tools a prompt is only text: a leading "/" would make Claude Code run it as a command (or
+// drop it) instead of answering. A newline in front keeps it a plain question.
+const plainPrompt = c => (typeof c === 'string' ? c.replace(/^\s*\//, '\n/') : c.map((b, i) => (i === c.findIndex(x => x.type === 'text') ? { ...b, text: plainPrompt(b.text) } : b)));
 const MODEL_RE = /^[A-Za-z0-9._\-[\]]{1,64}$/;
 // used when the installed CLI can't be asked (e.g. not logged in)
 const FALLBACK_MODELS = [
@@ -253,15 +260,17 @@ export class Runner extends EventEmitter {
       if (text.length > 100_000) throw httpErr(413, 'message too long');
       content = images.length ? imageContent(text.trim(), images) : text;
     }
+    if (api?.tools === 'none') content = plainPrompt(content);
     mode = this.normalizeMode(mode || this.cfg.defaultPermissionMode);
     if (model === 'default') model = undefined;
     this.validate({ mode, model, effort });
 
     let existing = sessionId && !fork ? this.bySession(sessionId) : null;
     // A process started with an API key's limits (fewer tools, a schema, ...) goes back to normal
-    // settings for anyone else, once it's idle. Effort can only be set at startup, too. Either way the
-    // process is restarted on the same session: nothing is lost.
-    if (existing && this.isIdle(existing) && ((existing.limits && existing.limits !== limitsOf(api)) || (effort && existing.effort !== effort))) {
+    // settings for anyone else, once it's idle, and an ordinary one takes on a limited key's limits.
+    // Effort can only be set at startup, too. Either way the process is restarted on the same session:
+    // nothing is lost.
+    if (existing && this.isIdle(existing) && (existing.limits !== limitsOf(api) || (effort && existing.effort !== effort))) {
       await this.restart(existing);
       cwd = existing.cwd;
       existing = null;
@@ -277,6 +286,7 @@ export class Runner extends EventEmitter {
     const feats = api ? await this.features() : new Set();
     if (api) {
       if (api.tools !== 'all' && !feats.has('--tools')) throw httpErr(501, 'this Claude Code is too old to limit its tools: update it (claude update)');
+      if (api.tools === 'none' && SEAL.some(f => !feats.has(f))) throw httpErr(501, 'this Claude Code is too old to keep the computer\'s files and settings out of a run without tools: update it (claude update)');
       if (api.schema && !feats.has('--json-schema')) throw httpErr(501, 'this Claude Code is too old for structured answers (--json-schema): update it (claude update)');
     }
 
@@ -303,10 +313,16 @@ export class Runner extends EventEmitter {
       const has = f => feats.has(f);
       if (has('--include-partial-messages')) args.push('--include-partial-messages');
       if (has('--replay-user-messages')) args.push('--replay-user-messages');
-      if (api.tools === 'none') args.push('--tools', '');
+      if (api.tools === 'none') {
+        args.push('--tools', '');
+        // Nothing of this computer either: no CLAUDE.md, hooks, plugins, commands or settings (a setting
+        // can switch on tools Anthropic runs, such as the advisor), and no Claude Code system prompt.
+        args.push('--safe-mode', '--disable-slash-commands', '--setting-sources', '');
+        args.push('--system-prompt', api.system || NO_TOOLS_SYSTEM);
+      }
       else if (api.tools === 'readOnly') args.push('--tools', READ_ONLY_TOOLS);
       if (api.tools !== 'all' && has('--strict-mcp-config')) args.push('--strict-mcp-config'); // no MCP servers either
-      if (api.system && has('--append-system-prompt')) args.push('--append-system-prompt', api.system);
+      if (api.system && api.tools !== 'none' && has('--append-system-prompt')) args.push('--append-system-prompt', api.system);
       if (api.schema) args.push('--json-schema', api.schema);
       if (api.maxBudgetUsd && has('--max-budget-usd')) args.push('--max-budget-usd', String(api.maxBudgetUsd));
       if (api.save === false) args.push('--no-session-persistence');
@@ -317,6 +333,8 @@ export class Runner extends EventEmitter {
     if (/\.(c|m)?js$/i.test(cmd)) { pre = [cmd]; cmd = process.execPath; } // test stub support
     const env = cleanEnv();
     if (this.cfg.claudeOauthToken) env.CLAUDE_CODE_OAUTH_TOKEN = this.cfg.claudeOauthToken;
+    // Claude Code itself puts the file behind an @path into the prompt, no tool needed: off without tools
+    if (api?.tools === 'none') env.CLAUDE_CODE_DISABLE_ATTACHMENTS = '1';
     const proc = spawn(cmd, [...pre, ...args], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
 
     const run = {

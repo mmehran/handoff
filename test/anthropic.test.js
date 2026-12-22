@@ -96,6 +96,38 @@ test('images as base64 blocks are taken; URLs, your own tools and a prefilled an
   assert.equal(prefill.status, 400);
 });
 
+const say = (text, more = {}) => ({ model: 'default', max_tokens: 1024, messages: [{ role: 'user', content: text }], ...more });
+const argsOf = async (body, headers) => JSON.parse((await create(body, headers)).body.content[0].text);
+const sealed = a => {
+  const after = f => a.args[a.args.indexOf(f) + 1];
+  assert.equal(after('--tools'), '');
+  assert.equal(after('--setting-sources'), '');
+  for (const f of ['--strict-mcp-config', '--safe-mode', '--disable-slash-commands', '--system-prompt']) assert.ok(a.args.includes(f), f);
+  assert.equal(a.env.attachments, '1', '@paths stay text');
+  return after('--system-prompt');
+};
+
+test('a key without tools: nothing of the computer reaches the answer', async () => {
+  assert.equal(sealed(await argsOf(say('args:', { system: 'Be kind.' }))), 'Be kind.', 'instead of Claude Code\'s own, which describes the computer');
+  // text that looks like a command is only text; a file outside the folder is refused as for any key
+  assert.match((await create(say('/context what is it?'))).body.content[0].text, /^echo:\s+\/context what is it\?$/);
+  assert.equal((await create(say('see @"C:/Users/me/secret file.txt"'))).status, 400);
+});
+
+test('a key without tools stays sealed in its own session after the web app used it', async () => {
+  const id = (await create(say('mine'))).body.handoff.sessionId;
+  await core.runner.send({ sessionId: id, cwd: core.runner.bySession(id)?.cwd, text: 'plain: from the web app' });
+  while (!core.runner.isIdle(core.runner.bySession(id))) await new Promise(r => setTimeout(r, 50));
+  sealed(await argsOf(say('args: again'), { 'x-handoff-session': id }));
+});
+
+test('a Claude Code that can\'t be sealed is refused for a key without tools', async () => {
+  const known = core.runner._features;
+  core.runner._features = { at: Date.now(), set: new Set([...known.set].filter(f => f !== '--safe-mode')) };
+  try { const r = await create(say('hello, old one')); assert.equal(r.status, 501, r.text); }
+  finally { core.runner._features = known; }
+});
+
 test('a wrong key is an authentication_error, in the Messages API shape', async () => {
   const r = await create({ model: 'default', max_tokens: 100, messages: [{ role: 'user', content: 'hi' }] }, { 'x-api-key': 'hk_nope' });
   assert.equal(r.status, 401);

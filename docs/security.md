@@ -98,11 +98,12 @@ The API (`HANDOFF_API`, off by default) lets programs drive Claude Code on this 
 **Limited keys:**
 - They never write into a session they didn't start, or one open on the computer; they answer in their own copy.
 - Their `readOnly`/`none` tools come with `--strict-mcp-config`, so your MCP servers aren't reachable through them.
+- With `none`, Claude Code itself is closed off too: no `@file` contents, `/commands`, `CLAUDE.md`, hooks, plugins or settings (details in [api.md](api.md), section 1). A Claude Code too old for that is refused.
 
 **Protected files:** processes the API starts get `--settings` rules that deny Claude's file tools Handoff's `.env` and `data/`, Claude's `.credentials.json` and the session inboxes. A Bash command still needs your Allow in "Ask me" mode. Auto and Bypass keys can do anything you can on the computer.
 
 **Attachments and @mentions:**
-- An `@path` outside the session's folder is refused, as Claude Code would read it into the prompt.
+- An `@path` or `@"a path"` outside the session's folder is refused, as Claude Code would read it into the prompt.
 - Uploads are type- and size-checked and kept in a git-ignored `.handoff-uploads/`.
 - Uploads are never written through a link or an existing file. Cleanup deletes only files Handoff named.
 - Nothing is fetched from URLs.

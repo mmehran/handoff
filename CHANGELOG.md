@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Security
+- **API keys without tools (`none`) are now only text.** Claude Code itself could still put a file into the prompt (`@"path"`), load `CLAUDE.md`, hooks and settings, and drop questions starting with `/`. Now it does none of that, and an older Claude Code that can't be closed off this way is refused. Comparing models uses `none` unless told otherwise, so it no longer sees `CLAUDE.md` either.
+- `@"a path"` in a prompt is refused outside the session's folder, like `@path`; so are paths with quotes in them and mentions straight after `。、？！`.
+- A limited key continuing its own session after you used it in the web app keeps its limits; it could get the web app's process, with every tool.
+
 ### Added
 - **Send a test** on the Laptop page: a made-up approval that shows in Handoff and on your phone and waits for your answer, even while you're using the laptop. Nothing runs, whatever you answer.
 - **Edit an API key**: menu → API access → Edit changes a key's permissions, projects, tools, modes, answers and limits. The key itself, its webhook secret and its history stay the same, and programs using it get the new settings at once.
